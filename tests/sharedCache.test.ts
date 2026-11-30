@@ -44,6 +44,23 @@ async function main() {
   assert((await pending) === "old" && (await fresh) === "new", "a request after a change gets a new calculation, not the one started before it");
   assert((await cache.get("race", async () => "newer")) === "new", "and that new result is the one shared afterwards");
 
+  // Expired URL variants are removed rather than accumulating for the life of the process.
+  cache.clear();
+  await cache.get("search:a", slow);
+  await cache.get("search:b", slow);
+  assert(cache.size() === 2, "unique search keys are present during the cache window");
+  clock += 10_001;
+  await cache.get("search:c", slow);
+  assert(cache.size() === 1, "expired search keys are pruned when the cache is used again");
+
+  // A burst of unique URLs is capped even before their TTL expires.
+  const bounded = createSharedCache(10_000, () => clock, 3);
+  await bounded.get("a", slow);
+  await bounded.get("b", slow);
+  await bounded.get("c", slow);
+  await bounded.get("d", slow);
+  assert(bounded.size() === 3, "cache size is capped during bursts of unique keys");
+
   console.log("All sharedCache tests passed!");
 }
 

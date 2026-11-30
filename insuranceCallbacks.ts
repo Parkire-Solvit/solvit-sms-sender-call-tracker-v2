@@ -767,9 +767,6 @@ export async function getValidCallbackAgentIds(
  *                   OR its reg_no (alphanumeric normalised) equals the job's vehicle_reg (alphanumeric normalised).
  * - An event is never counted twice for the same job.
  */
-/** Up to this many jobs, activity is computed from only the rows that can match them (a save, one record). */
-const SCOPED_ACTIVITY_MAX_JOBS = 200;
-
 export async function computeCallbackJobsActivity(
   db: DbAdapter,
   jobs: Array<{ id: number; assigned_agent_id: number | null; vehicle_reg: string; client_phone?: string }>
@@ -810,50 +807,39 @@ export async function computeCallbackJobsActivity(
   const eventAgentIds = [...canonicalAgentIds.keys()];
   if (eventAgentIds.length === 0) return result;
 
-  // When only a few jobs are being counted (a save, one record), read only their phone numbers and only the events
-  // that can match them, instead of the whole history. The matching rules below are unchanged either way.
-  const scoped = jobs.length <= SCOPED_ACTIVITY_MAX_JOBS;
+  // Always read only phone numbers and events that can match these jobs. The
+  // former large-list fallback loaded the entire historical event table once
+  // the dashboard had more than 200 open jobs, which could exhaust a small
+  // service instance. PostgreSQL array parameters safely support this scope for
+  // both small and large job lists.
   const jobIds = jobs.map((j) => Number(j.id));
 
   // Fetch the phone numbers associated with the jobs
   const allPhones = await db.queryAll<{ callback_job_id: number; phone_normalised: string }>(
-    scoped
-      ? `SELECT callback_job_id, phone_normalised FROM callback_job_phones WHERE callback_job_id = ANY(?::bigint[])`
-      : `SELECT callback_job_id, phone_normalised FROM callback_job_phones`,
-    scoped ? [jobIds] : []
+    `SELECT callback_job_id, phone_normalised FROM callback_job_phones WHERE callback_job_id = ANY(?::bigint[])`,
+    [jobIds]
   );
 
   // Query events scoped to non-archived agents matching teamTag
   type TeamEvent = { id: number; target_phone: string; type: string; status: string | null; reg_no: string | null; timestamp: string; agent_id: number };
-  let events: TeamEvent[];
-  if (scoped) {
-    const phoneKeys = new Set<string>();
-    for (const p of allPhones) if (p.phone_normalised) phoneKeys.add(p.phone_normalised);
-    for (const j of jobs) {
-      const norm = normalizePhone(j.client_phone);
-      if (norm) phoneKeys.add(norm);
-    }
-    const regKeys = [...new Set(jobs.map((j) => normalizeRegAlphaNumeric(j.vehicle_reg)).filter(Boolean))];
-    // The SQL expressions mirror normalizePhone (digits only, last 9) and normalizeRegAlphaNumeric (upper case,
-    // letters and digits only). They only narrow the rows read: the same JavaScript matching decides what counts.
-    events = await db.queryAll<TeamEvent>(
-      `SELECT e.id, e.target_phone, e.type, e.status, e.reg_no, e.timestamp, e.agent_id
-       FROM events e
-       WHERE e.agent_id = ANY(?::bigint[])
-         AND (RIGHT(regexp_replace(COALESCE(e.target_phone, ''), '[^0-9]', '', 'g'), 9) = ANY(?::text[])
-              OR regexp_replace(UPPER(COALESCE(e.reg_no, '')), '[^A-Z0-9]', '', 'g') = ANY(?::text[]))
-       ORDER BY e.timestamp ASC`,
-      [eventAgentIds, [...phoneKeys], regKeys]
-    );
-  } else {
-    events = await db.queryAll<TeamEvent>(
-      `SELECT e.id, e.target_phone, e.type, e.status, e.reg_no, e.timestamp, e.agent_id
-       FROM events e
-       WHERE e.agent_id = ANY(?::bigint[])
-       ORDER BY e.timestamp ASC`,
-      [eventAgentIds]
-    );
+  const phoneKeys = new Set<string>();
+  for (const p of allPhones) if (p.phone_normalised) phoneKeys.add(p.phone_normalised);
+  for (const j of jobs) {
+    const norm = normalizePhone(j.client_phone);
+    if (norm) phoneKeys.add(norm);
   }
+  const regKeys = [...new Set(jobs.map((j) => normalizeRegAlphaNumeric(j.vehicle_reg)).filter(Boolean))];
+  // The SQL expressions mirror normalizePhone (digits only, last 9) and normalizeRegAlphaNumeric (upper case,
+  // letters and digits only). They only narrow the rows read: the same JavaScript matching decides what counts.
+  const events = await db.queryAll<TeamEvent>(
+    `SELECT e.id, e.target_phone, e.type, e.status, e.reg_no, e.timestamp, e.agent_id
+     FROM events e
+     WHERE e.agent_id = ANY(?::bigint[])
+       AND (RIGHT(regexp_replace(COALESCE(e.target_phone, ''), '[^0-9]', '', 'g'), 9) = ANY(?::text[])
+            OR regexp_replace(UPPER(COALESCE(e.reg_no, '')), '[^A-Z0-9]', '', 'g') = ANY(?::text[]))
+     ORDER BY e.timestamp ASC`,
+    [eventAgentIds, [...phoneKeys], regKeys]
+  );
   const jobPhonesMap = new Map<string, Set<string>>();
   for (const p of allPhones) {
     const jobKey = keyOf(p.callback_job_id);
@@ -948,9 +934,9 @@ export async function computeCallbackJobsActivity(
             MAX(created_at) AS last_attempt_at
      FROM callback_job_logs
      WHERE LOWER(COALESCE(logged_by, '')) <> 'system'
-       ${scoped ? "AND callback_job_id = ANY(?::bigint[])" : ""}
+       AND callback_job_id = ANY(?::bigint[])
      GROUP BY callback_job_id`,
-    scoped ? [jobIds] : []
+    [jobIds]
   );
 
   for (const manual of manualAttempts) {
@@ -987,29 +973,33 @@ export async function closeMaturedCallbackJobs(db: DbAdapter, jobId?: number): P
     return 0;
   }
 
-  const metricsMap = await computeCallbackJobsActivity(db, openJobs);
   let closedCount = 0;
-
-  for (const job of openJobs) {
-    const act = metricsMap.get(job.id) || { attempt_count: 0, sms_count: 0, last_attempt_at: null };
-    if (hasReachedMaxAttempts(act, settings)) {
-      await db.execute(
-        `UPDATE callback_jobs 
-         SET status = 'RED', closed_at = CURRENT_TIMESTAMP, latest_outcome = 'MAX_ATTEMPTS_REACHED', updated_at = CURRENT_TIMESTAMP 
-         WHERE id = ?`,
-        [job.id]
-      );
-      await db.execute(
-        `INSERT INTO callback_job_logs (
-          callback_job_id, outcome, comment, logged_by, resulting_status, created_at
-        ) VALUES (?, 'MAX_ATTEMPTS_REACHED', 'Automatically closed: minimum outgoing calls and minimum SMS reached.', 'System', 'RED', CURRENT_TIMESTAMP)`,
-        [job.id]
-      );
-      closedCount++;
+  const batchSize = 100;
+  for (let offset = 0; offset < openJobs.length; offset += batchSize) {
+    const batch = openJobs.slice(offset, offset + batchSize);
+    const metricsMap = await computeCallbackJobsActivity(db, batch);
+    for (const job of batch) {
+      const act = metricsMap.get(job.id) || { attempt_count: 0, sms_count: 0, last_attempt_at: null };
+      if (hasReachedMaxAttempts(act, settings)) {
+        await db.execute(
+          `UPDATE callback_jobs
+           SET status = 'RED', closed_at = CURRENT_TIMESTAMP, latest_outcome = 'MAX_ATTEMPTS_REACHED', updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+          [job.id]
+        );
+        await db.execute(
+          `INSERT INTO callback_job_logs (
+            callback_job_id, outcome, comment, logged_by, resulting_status, created_at
+          ) VALUES (?, 'MAX_ATTEMPTS_REACHED', 'Automatically closed: minimum outgoing calls and minimum SMS reached.', 'System', 'RED', CURRENT_TIMESTAMP)`,
+          [job.id]
+        );
+        closedCount++;
+      }
     }
   }
 
-  console.log(`[CALLBACKS] closeMaturedCallbackJobs checked ${openJobs.length} open job(s). Closed ${closedCount} matured job(s).`);
+  const rssMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
+  console.log(`[CALLBACKS] closeMaturedCallbackJobs checked ${openJobs.length} open job(s). Closed ${closedCount} matured job(s). RSS ${rssMb} MB.`);
   return closedCount;
 }
 

@@ -2245,14 +2245,24 @@ function computeActivitySummary(events: any[], totalAgents: number = 0) {
     });
   });
 
-  // Recurring sweep: close matured callback records within a minute
-  setInterval(async () => {
+  // Recurring sweep: close matured callback records within a minute. Never let
+  // a slow pass overlap the next one and temporarily double its memory use.
+  let callbackSweepRunning = false;
+  const callbackSweep = async () => {
+    if (callbackSweepRunning) {
+      console.warn("[CALLBACKS] Skipped background sweep because the previous pass is still running.");
+      return;
+    }
+    callbackSweepRunning = true;
     try {
       await closeMaturedCallbackJobs(db);
     } catch (err) {
       console.error("[Background] Error closing matured callback jobs:", err);
+    } finally {
+      callbackSweepRunning = false;
     }
-  }, 60 * 1000);
+  };
+  setInterval(callbackSweep, 60 * 1000).unref();
 
   // Check every minute, but send at most once for each Nairobi reporting day.
   // No historical data is changed by this scheduler.
