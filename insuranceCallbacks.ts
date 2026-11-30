@@ -15,6 +15,7 @@ import {
 } from "./src/types/callbacks";
 import { callbackCommentProblem } from "./src/lib/callbackComment";
 import { sortCallbacksOldestFirst } from "./src/lib/callbackOrder";
+import { AgentIdentityRow, canonicalAgentIdMap } from "./agentIdentity";
 
 const VALID_AGENT_OUTCOMES = new Set<string>([
   "SCHEDULED",
@@ -794,6 +795,20 @@ export async function computeCallbackJobsActivity(
 
   const settings = await getCallbackSettings(db);
   const teamTag = (settings.callback_team_tag || "Callback Team").trim().toLowerCase();
+  const teamAgents = await db.queryAll<AgentIdentityRow>(
+    `SELECT id, name, needs_review FROM agents
+     WHERE LOWER(TRIM(tag)) = LOWER(TRIM(?)) AND archived_at IS NULL`,
+    [teamTag]
+  );
+  const allAgents = await db.queryAll<AgentIdentityRow>(
+    `SELECT id, name, needs_review FROM agents WHERE archived_at IS NULL`
+  );
+  const aliases = await db.queryAll<{ alias_normalised: string; agent_id: number }>(
+    `SELECT alias_normalised, agent_id FROM agent_aliases`
+  );
+  const canonicalAgentIds = canonicalAgentIdMap(teamAgents, allAgents, aliases);
+  const eventAgentIds = [...canonicalAgentIds.keys()];
+  if (eventAgentIds.length === 0) return result;
 
   // When only a few jobs are being counted (a save, one record), read only their phone numbers and only the events
   // that can match them, instead of the whole history. The matching rules below are unchanged either way.
@@ -824,21 +839,19 @@ export async function computeCallbackJobsActivity(
     events = await db.queryAll<TeamEvent>(
       `SELECT e.id, e.target_phone, e.type, e.status, e.reg_no, e.timestamp, e.agent_id
        FROM events e
-       JOIN agents a ON e.agent_id = a.id
-       WHERE LOWER(TRIM(a.tag)) = LOWER(TRIM(?)) AND (a.archived_at IS NULL)
+       WHERE e.agent_id = ANY(?::bigint[])
          AND (RIGHT(regexp_replace(COALESCE(e.target_phone, ''), '[^0-9]', '', 'g'), 9) = ANY(?::text[])
               OR regexp_replace(UPPER(COALESCE(e.reg_no, '')), '[^A-Z0-9]', '', 'g') = ANY(?::text[]))
        ORDER BY e.timestamp ASC`,
-      [teamTag, [...phoneKeys], regKeys]
+      [eventAgentIds, [...phoneKeys], regKeys]
     );
   } else {
     events = await db.queryAll<TeamEvent>(
       `SELECT e.id, e.target_phone, e.type, e.status, e.reg_no, e.timestamp, e.agent_id
        FROM events e
-       JOIN agents a ON e.agent_id = a.id
-       WHERE LOWER(TRIM(a.tag)) = LOWER(TRIM(?)) AND (a.archived_at IS NULL)
+       WHERE e.agent_id = ANY(?::bigint[])
        ORDER BY e.timestamp ASC`,
-      [teamTag]
+      [eventAgentIds]
     );
   }
   const jobPhonesMap = new Map<string, Set<string>>();

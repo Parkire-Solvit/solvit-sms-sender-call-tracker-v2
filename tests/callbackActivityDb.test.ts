@@ -46,13 +46,17 @@ async function main() {
   await ev(mercy, "SMS", "SENT", "0799999999", 44, "KAA-002A");    // SMS matched by registration only
   await ev(mercy, "sms", "Sent", "0722000002", 43, "KAA 002A");    // phone AND registration: counted once
   await ev(mercy, "SMS", "SENT", "0722000001", 42);                // job 1 and job 3
+  await db.execute("INSERT INTO agents (name, needs_review) VALUES ('Carol Short', TRUE)");
+  const carolShort = await id("Carol Short");
+  await db.execute("INSERT INTO agent_aliases (alias_normalised, agent_id) VALUES ('carol short', ?)", [carol]);
+  await ev(carolShort, "SMS", "SENT", "0722000001", 41);            // historical duplicate identity: still counts
   await ev(mercy, "CALL", "OUTGOING", "0700000000", 41);           // unrelated number
   await db.execute("UPDATE callback_jobs SET assigned_agent_id = ? WHERE id = ?", [carol, j1.id]); // reassignment keeps history
 
   const all = await cb.computeCallbackJobsActivity(db, [j1, j2, j3]);
   const a1 = all.get(j1.id), a2 = all.get(j2.id), a3 = all.get(j3.id);
-  assert(a1.attempt_count === 2 && a1.sms_count === 1, `job 1: two team calls, one SMS (got ${a1.attempt_count}/${a1.sms_count})`);
-  assert(a3.attempt_count === 2 && a3.sms_count === 1, `job 3 shares the number: same counts (got ${a3.attempt_count}/${a3.sms_count})`);
+  assert(a1.attempt_count === 2 && a1.sms_count === 2, `job 1: two team calls, two SMS including the aliased agent (got ${a1.attempt_count}/${a1.sms_count})`);
+  assert(a3.attempt_count === 2 && a3.sms_count === 2, `job 3 shares the number: same counts (got ${a3.attempt_count}/${a3.sms_count})`);
   assert(a2.attempt_count === 1 && a2.sms_count === 2, `job 2: call to its second number, SMS by registration and by phone (got ${a2.attempt_count}/${a2.sms_count})`);
   assert(a1.last_attempt_at !== null, "the last attempt time is recorded");
 

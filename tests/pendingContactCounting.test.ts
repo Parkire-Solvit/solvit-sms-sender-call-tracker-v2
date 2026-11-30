@@ -1,5 +1,6 @@
 // V15 tests/pendingContactCounting.test.ts
-import { canonicalAgentIdMap, countClientContacts, normalizePhone } from "../pendingSubmissions";
+import { countClientContacts, normalizePhone } from "../pendingSubmissions";
+import { canonicalAgentIdMap } from "../agentIdentity";
 import { hasReachedMaxAttempts } from "../insuranceCallbacks";
 
 function assert(condition: boolean, message: string) {

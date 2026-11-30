@@ -21,6 +21,7 @@ import {
 } from "./pendingSubmissionOutcomes";
 import { markImportRecords } from "./dataReset";
 import { planRebalance, RebalanceUnit } from "./pendingRebalance";
+import { AgentIdentityRow, canonicalAgentIdMap } from "./agentIdentity";
 
 /** Anything that can run queries: a DbAdapter or a transaction client. */
 type Q = DbTransactionClient;
@@ -485,57 +486,6 @@ export interface ContactEvent {
   timestamp: unknown;
   target_phone: string | null;
   reg_no: string | null;
-}
-
-interface AgentIdentityRow {
-  id: number;
-  name: string;
-  needs_review?: boolean | number | null;
-}
-
-function normaliseAgentName(raw: unknown): string {
-  return String(raw ?? "").trim().replace(/\s+/g, " ").toLowerCase();
-}
-
-/**
- * Maps duplicate handset identities (for example "Mary") to the one active
- * team identity (for example "Mary Muriuki"). A shortened name is accepted
- * only when it matches exactly one team member, preventing ambiguous events
- * from being credited to the wrong person.
- */
-export function canonicalAgentIdMap(
-  teamAgents: AgentIdentityRow[],
-  allAgents: AgentIdentityRow[],
-  aliases: Array<{ alias_normalised: string; agent_id: number }> = []
-): Map<number, number> {
-  const result = new Map<number, number>();
-  const teamById = new Map(teamAgents.map((a) => [Number(a.id), a]));
-  const teamNames = teamAgents.map((a) => ({ id: Number(a.id), name: normaliseAgentName(a.name) }));
-  for (const a of teamAgents) result.set(Number(a.id), Number(a.id));
-  for (const alias of aliases) {
-    const canonical = Number(alias.agent_id);
-    if (!teamById.has(canonical)) continue;
-    const aliasName = normaliseAgentName(alias.alias_normalised);
-    for (const source of allAgents) {
-      if (normaliseAgentName(source.name) === aliasName) result.set(Number(source.id), canonical);
-    }
-  }
-  for (const source of allAgents) {
-    const sourceId = Number(source.id);
-    if (result.has(sourceId)) continue;
-    // Only auto-created handset identities are eligible for fuzzy matching.
-    // A deliberately configured agent named "Mary" must never be silently
-    // credited to a different team member.
-    const needsReview = source.needs_review === true || Number(source.needs_review) === 1;
-    if (!needsReview) continue;
-    const sourceName = normaliseAgentName(source.name);
-    if (!sourceName || ["agent", "unknown", "unknown agent"].includes(sourceName)) continue;
-    const matches = teamNames.filter(({ name }) =>
-      name === sourceName || name.startsWith(`${sourceName} `) || sourceName.startsWith(`${name} `)
-    );
-    if (matches.length === 1) result.set(sourceId, matches[0].id);
-  }
-  return result;
 }
 
 /**
