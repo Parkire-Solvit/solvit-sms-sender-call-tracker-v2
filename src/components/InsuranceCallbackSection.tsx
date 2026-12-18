@@ -1300,7 +1300,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
       }
 
       // Aliases for header matching
-      const regAliases = ['reg', 'vehiclereg', 'registration', 'regno', 'numberplate', 'plate', 'asset', 'vehreg', 'carreg'];
+      const regAliases = ['vehiclereg', 'vehicleregistration', 'registrationnumber', 'regno', 'numberplate', 'plate', 'vehreg', 'carreg', 'registration', 'reg', 'asset'];
       const phoneAliases = ['phone', 'cell', 'cellno', 'mobile', 'telephone', 'clientcellno', 'clientphone', 'contact', 'mobilenumber'];
       const emailAliases = ['email', 'customeremail', 'clientemail', 'emailaddress', 'mail'];
       const nameAliases = ['name', 'clientname', 'customername', 'client', 'customer', 'policyholder', 'insured'];
@@ -1318,7 +1318,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
         const normalizedCells = row.map(normalizeColName);
         const hasReg = normalizedCells.some((c) => regAliases.some((alias) => c.includes(alias)));
         const hasPhone = normalizedCells.some((c) => phoneAliases.some((alias) => c.includes(alias)));
-        if (hasReg || hasPhone) {
+        if (hasReg && hasPhone) {
           headerRowIndex = r;
           break;
         }
@@ -1329,7 +1329,14 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
       if (headerRowIndex !== -1) {
         const headers = raw2D[headerRowIndex].map(normalizeColName);
         const findColIdx = (aliases: string[]) => {
-          return headers.findIndex((h) => aliases.some((alias) => h === alias || h.includes(alias)));
+          // Prefer an exact heading over incidental matches like "Registration Date".
+          const exact = headers.findIndex((h) => aliases.includes(h));
+          if (exact !== -1) return exact;
+          for (const alias of aliases) {
+            const index = headers.findIndex((h) => h.includes(alias));
+            if (index !== -1) return index;
+          }
+          return -1;
         };
 
         const regIdx = findColIdx(regAliases);
@@ -1361,44 +1368,6 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
           const channelPartner = formatVal(partnerIdx);
           const initiatedDate = formatVal(dateIdx);
           const reason = formatVal(reasonIdx);
-
-          if (vehicleReg || clientPhone) {
-            mappedRows.push({
-              vehicle_reg: vehicleReg,
-              client_name: clientName || undefined,
-              client_phone: clientPhone,
-              customer_email: customerEmail || undefined,
-              channel_partner: channelPartner || 'Unassigned Partner',
-              initiated_date: initiatedDate || undefined,
-              reason: reason || undefined,
-            });
-          }
-        }
-      } else {
-        // Fallback to standard sheet_to_json
-        const rawRows: any[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
-        for (const row of rawRows) {
-          const getVal = (candidates: string[]) => {
-            for (const key of Object.keys(row)) {
-              const cleanKey = normalizeColName(key);
-              for (const cand of candidates) {
-                if (cleanKey === cand || cleanKey.includes(cand)) {
-                  const val = row[key];
-                  if (val instanceof Date) return val.toISOString().split('T')[0];
-                  return String(val).replace(/\.0$/, '').trim();
-                }
-              }
-            }
-            return '';
-          };
-
-          const vehicleReg = getVal(regAliases);
-          const clientPhone = getVal(phoneAliases);
-          const customerEmail = getVal(emailAliases);
-          const clientName = getVal(nameAliases);
-          const channelPartner = getVal(partnerAliases);
-          const initiatedDate = getVal(dateAliases);
-          const reason = getVal(reasonAliases);
 
           if (vehicleReg || clientPhone) {
             mappedRows.push({
