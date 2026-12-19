@@ -3514,9 +3514,9 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
                     )}
 
                     <div className="bg-white/80 p-3 rounded-xl border border-rose-200/70 text-xs text-slate-700 space-y-1">
-                      <div className="font-bold text-slate-900">Import Progress:</div>
-                      <div>• {pendingConfirmation.summary.new_records_count} new vehicles have been added to the callback queue</div>
-                      <div>• {pendingConfirmation.summary.skipped_open_count} already open vehicles have had their timestamps refreshed</div>
+                      <div className="font-bold text-slate-900">Import preview. No changes have been saved.</div>
+                      <div>• {pendingConfirmation.summary.new_records_count} new vehicles will enter the queue</div>
+                      <div>• {pendingConfirmation.summary.skipped_open_count} open vehicle timestamps will be refreshed</div>
                       <div>• {pendingConfirmation.summary.wouldCloseCount} vehicles absent from this sheet are pending closure as Scheduled</div>
                     </div>
                   </div>

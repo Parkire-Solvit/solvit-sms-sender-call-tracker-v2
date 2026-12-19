@@ -461,6 +461,23 @@ export async function importCallbackJobs(
   db: DbAdapter,
   payload: CallbackImportPayload
 ): Promise<CallbackImportSummary> {
+  // Return a preview only after the transaction has rolled back all provisional changes.
+  const preview = new Error("Callback upload awaiting confirmation");
+  let summary: CallbackImportSummary | undefined;
+  try {
+    return await db.transaction(async tx => {
+      await tx.queryOne("SELECT pg_advisory_xact_lock(73461021)");
+      summary = await applyCallbackImport(tx as DbAdapter, payload);
+      if (summary.requiresConfirmation) throw preview;
+      return summary;
+    });
+  } catch (error) {
+    if (error === preview && summary) return summary;
+    throw error;
+  }
+}
+
+async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload): Promise<CallbackImportSummary> {
   const rows = payload.rows || [];
   const fileName = payload.file_name || "import.xlsx";
   const importedBy = payload.imported_by || "Caroline";
@@ -623,7 +640,7 @@ export async function importCallbackJobs(
   const totalOpenRow = await db.queryOne<{ cnt: number }>(
     `SELECT COUNT(*) as cnt FROM callback_jobs WHERE status = 'AMBER'`
   );
-  const totalCurrentlyOpen = Number(totalOpenRow?.cnt || 0);
+  const totalCurrentlyOpen = Number(totalOpenRow?.cnt || 0) - newRecordsCount;
   const wouldCloseCount = missingJobs.length;
   const wouldClosePercentage = totalCurrentlyOpen > 0 ? Math.round((wouldCloseCount / totalCurrentlyOpen) * 100) : 0;
 
@@ -646,7 +663,14 @@ export async function importCallbackJobs(
 
   const needsConfirmation = (exceedsCount || exceedsPercentage || !!filenameWarning) && !payload.confirmed;
 
-  if (!needsConfirmation) {
+  if (needsConfirmation) {
+    return {
+      requiresConfirmation: true, wouldCloseCount, wouldClosePercentage, totalCurrentlyOpen, filenameWarning,
+      row_count_total: rows.length, new_records_count: newRecordsCount,
+      skipped_open_count: skippedOpenCount, skipped_closed_count: skippedClosedCount,
+    };
+  }
+  {
     for (const job of missingJobs) {
       await db.execute(
         `UPDATE callback_jobs
@@ -685,29 +709,11 @@ export async function importCallbackJobs(
   );
 
   // Remember what this upload created and closed, so "Remove last upload" can undo it.
-  // A failure here must never fail the upload itself.
-  try {
-    await markImportRecords(db, "callbacks", Number(importInsert.lastInsertId), createdJobIds, absentClosedJobIds);
-  } catch (err) {
-    console.error("[CALLBACKS] Could not record upload markers:", err);
-  }
+  if (!importInsert.lastInsertId) throw new Error("Missing callback import ID");
+  await markImportRecords(db, "callbacks", Number(importInsert.lastInsertId), createdJobIds, absentClosedJobIds);
 
   // Full sweep of matured callback jobs
   await closeMaturedCallbackJobs(db);
-
-  if (needsConfirmation) {
-    return {
-      requiresConfirmation: true,
-      wouldCloseCount,
-      wouldClosePercentage,
-      totalCurrentlyOpen,
-      filenameWarning,
-      row_count_total: rows.length,
-      new_records_count: newRecordsCount,
-      skipped_open_count: skippedOpenCount,
-      skipped_closed_count: skippedClosedCount,
-    };
-  }
 
   return {
     row_count_total: rows.length,
