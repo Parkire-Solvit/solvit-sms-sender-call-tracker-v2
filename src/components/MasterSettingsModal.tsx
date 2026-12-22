@@ -764,7 +764,58 @@ export const MasterSettingsModal: React.FC<MasterSettingsModalProps> = ({
                     </div>
                     <div className="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-lg flex items-center gap-2">
                       <Info className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
-                      <span>Applies only to the Calls Not Returned panel on the homepage. It does not change the Minimum Connected Call Duration above, so existing compliance figures are unaffected. Default is 30 seconds.</span>
+                      <span>Applies only to the Calls Not Returned panel on the homepage. It does not change the Minimum Connected Call Duration above, so existing compliance figures are unaffected. Default is 30 seconds. Phones on older app builds do not report call length, so their connected calls count as returned whatever this is set to.</span>
+                    </div>
+
+                    <div className="flex items-start justify-between pt-3 border-t border-slate-100">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">Stale after</h3>
+                        <p className="text-xs text-slate-500">
+                          Unreturned customers whose latest missed call is older than this are counted as stale and left out of the agents&apos; lists (they stay in the Excel download).
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="input-unreturned-stale-days"
+                          type="number"
+                          min="1"
+                          max="365"
+                          value={settings.unreturned_stale_after_days}
+                          onChange={(e) =>
+                            setSettings({
+                              ...settings,
+                              unreturned_stale_after_days: Math.min(365, Math.max(1, parseInt(e.target.value) || 1)),
+                            })
+                          }
+                          className="w-24 px-3 py-1.5 text-right font-mono font-bold text-slate-900 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-amber-500 focus:border-amber-500 outline-none"
+                        />
+                        <span className="text-xs font-semibold text-slate-500">days</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start justify-between pt-3 border-t border-slate-100">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">Latest agent app build</h3>
+                        <p className="text-xs text-slate-500">
+                          The newest build number agents should be running. An agent whose phone reports a lower number shows as &quot;Update needed&quot;. Raise this when you release a new build. The build in this release is 3 (version 1.2).
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="input-latest-app-version"
+                          type="number"
+                          min="0"
+                          value={settings.latest_app_version_code}
+                          onChange={(e) =>
+                            setSettings({
+                              ...settings,
+                              latest_app_version_code: Math.max(0, parseInt(e.target.value) || 0),
+                            })
+                          }
+                          className="w-24 px-3 py-1.5 text-right font-mono font-bold text-slate-900 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-amber-500 focus:border-amber-500 outline-none"
+                        />
+                        <span className="text-xs font-semibold text-slate-500">build</span>
+                      </div>
                     </div>
                   </div>
 

@@ -923,7 +923,7 @@ function ComplianceAdminDashboard({
     <div className="max-w-7xl mx-auto px-6 py-6 space-y-6">
       {/* 0. CALLS NOT RETURNED: leads the homepage and ignores the filters below */}
       <UnreturnedCallsPanel
-        minReturnSeconds={complianceStats?.settings?.unreturned_call_min_duration}
+        settingsKey={[complianceStats?.settings?.unreturned_call_min_duration, complianceStats?.settings?.unreturned_stale_after_days, complianceStats?.settings?.latest_app_version_code].join('-')}
         onInspectContact={(phone) => onInspectContact(phone)}
       />
 
