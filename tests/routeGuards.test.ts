@@ -37,7 +37,7 @@ const POLICY: Record<string, string> = {
   "POST /api/data-reset/:section/delete-all": ADMIN, "POST /api/data-reset/:section/undo-last-upload": ADMIN,
 
   // Call Activity (read only for agents)
-  "GET /api/stats": CA, "GET /api/compliance-stats": CA, "GET /api/unreturned-calls": CA, "GET /api/search-contacts": CA, "GET /api/contact-history": CA,
+  "GET /api/stats": CA, "GET /api/compliance-stats": CA, "GET /api/unreturned-calls": CA, "GET /api/unreturned-calls/export": CA, "GET /api/search-contacts": CA, "GET /api/contact-history": CA,
 
   // Callbacks: agents with the callback team tag read and log outcomes; everything that changes the work is admin only
   "GET /api/channel-partner-allocations": CB, "GET /api/callback-settings": CB, "GET /api/callback-jobs": CB,

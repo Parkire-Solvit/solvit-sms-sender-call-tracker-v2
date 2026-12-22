@@ -1,0 +1,272 @@
+diff -ruN -x build -x .gradle -x .idea -x '*.apk' smssender.orig/app/build.gradle.kts smssender/app/build.gradle.kts
+--- smssender.orig/app/build.gradle.kts	2026-12-22 10:55:50.725356401 +0000
++++ smssender/app/build.gradle.kts	2026-12-22 10:55:50.759932484 +0000
+@@ -11,8 +11,8 @@
+         applicationId = "com.solvit.smssender"
+         minSdk = 23
+         targetSdk = 35
+-        versionCode = 2
+-        versionName = "1.1"
++        versionCode = 3
++        versionName = "1.2"
+ 
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+     }
+diff -ruN -x build -x .gradle -x .idea -x '*.apk' smssender.orig/app/src/main/java/com/solvit/smssender/ui/SolvitService.kt smssender/app/src/main/java/com/solvit/smssender/ui/SolvitService.kt
+--- smssender.orig/app/src/main/java/com/solvit/smssender/ui/SolvitService.kt	2026-12-22 10:55:50.726350025 +0000
++++ smssender/app/src/main/java/com/solvit/smssender/ui/SolvitService.kt	2026-12-22 10:56:10.612072678 +0000
+@@ -19,6 +19,14 @@
+ import android.widget.*
+ import androidx.core.app.NotificationCompat
+ import androidx.core.content.ContextCompat
++import androidx.core.content.pm.PackageInfoCompat
++import androidx.work.BackoffPolicy
++import androidx.work.Constraints
++import androidx.work.Data
++import androidx.work.NetworkType
++import androidx.work.OneTimeWorkRequestBuilder
++import androidx.work.WorkManager
++import java.util.concurrent.TimeUnit
+ import com.solvit.smssender.ui.theme.*
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Dispatchers
+@@ -104,10 +112,14 @@
+                         }
+                     }
+ 
+-                    pushToDashboard("CALL", number, status)
++                    // The call log's duration is the length of the call in seconds. It is reported for answered
++                    // incoming calls and for connected calls, so the dashboard can tell a real conversation from a
++                    // one-second pick-and-drop. Missed and unanswered outgoing calls have no length.
++                    val seconds = duration.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
++                    pushToDashboard("CALL", number, status, "", if (status == "INCOMING") seconds else 0)
+ 
+                     if (duration > 0) {
+-                        pushToDashboard("CALL", number, "CONNECTED")
++                        pushToDashboard("CALL", number, "CONNECTED", "", seconds)
+                     }
+ 
+                     // Show overlay for missed outgoing calls
+@@ -262,7 +274,18 @@
+         }
+     }
+ 
+-    private fun pushToDashboard(type: String, phoneNumber: String, status: String, regNo: String = "") {
++    /** The build number and name of this app, sent with every event so the dashboard can show who is up to date. */
++    private fun appVersion(): Pair<Int, String> {
++        return try {
++            @Suppress("DEPRECATION")
++            val info = packageManager.getPackageInfo(packageName, 0)
++            Pair(PackageInfoCompat.getLongVersionCode(info).toInt(), info.versionName ?: "")
++        } catch (e: Exception) {
++            Pair(0, "")
++        }
++    }
++
++    private fun pushToDashboard(type: String, phoneNumber: String, status: String, regNo: String = "", duration: Int = 0) {
+         val currentTime = System.currentTimeMillis()
+ 
+         if (phoneNumber == lastReportedNumber && status == lastReportedStatus && (currentTime - lastReportTime) < 5000) {
+@@ -276,27 +299,60 @@
+         CoroutineScope(Dispatchers.IO).launch {
+             val dataStore = DataStoreManager(applicationContext)
+             val agentName = dataStore.agentName.first() ?: "Agent"
++            val (versionCode, versionName) = appVersion()
+ 
+-            Log.d("Solvit", "Pushing $type ($status) to dashboard...")
++            Log.d("Solvit", "Pushing $type ($status, ${duration}s) to dashboard...")
+ 
+-            val request = EventRequest(agentName, type, phoneNumber, status, regNo)
++            val request = EventRequest(agentName, type, phoneNumber, status, regNo, duration, versionCode, versionName, null)
+ 
+             ApiClient.getApiService().logEvent(request).enqueue(object : retrofit2.Callback<Void> {
+                 override fun onResponse(call: retrofit2.Call<Void>, response: retrofit2.Response<Void>) {
+                     if (response.isSuccessful) {
+-                        Log.d("Solvit", "✅ Successfully pushed $type ($status)")
++                        Log.d("Solvit", "Successfully pushed $type ($status)")
+                     } else {
+-                        Log.e("Solvit", "❌ Dashboard Error: ${response.code()} - ${response.message()}")
++                        Log.e("Solvit", "Dashboard Error: ${response.code()} - ${response.message()}")
++                        // A server or rate-limit problem is worth retrying; a rejected event is not.
++                        if (response.code() >= 500 || response.code() == 408 || response.code() == 429) {
++                            retryLater(request, currentTime)
++                        }
+                     }
+                 }
+ 
+                 override fun onFailure(call: retrofit2.Call<Void>, t: Throwable) {
+-                    Log.e("Solvit", "❌ Network Failure: ${t.message}")
++                    Log.e("Solvit", "Network Failure: ${t.message}")
++                    // No connection right now. Keep the event and send it when the phone is back online.
++                    retryLater(request, currentTime)
+                 }
+             })
+         }
+     }
+ 
++    /** Hands an undelivered event to WorkManager, which resends it, with its original time, once there is a connection. */
++    private fun retryLater(request: EventRequest, occurredAt: Long) {
++        try {
++            val data = Data.Builder()
++                .putString("agent_name", request.agent_name)
++                .putString("type", request.type)
++                .putString("target_phone", request.target_phone)
++                .putString("status", request.status)
++                .putString("reg_no", request.reg_no ?: "")
++                .putInt("duration", request.duration)
++                .putInt("app_version_code", request.app_version_code)
++                .putString("app_version_name", request.app_version_name ?: "")
++                .putLong("occurred_at", occurredAt)
++                .build()
++            val work = OneTimeWorkRequestBuilder<EventWorker>()
++                .setInputData(data)
++                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
++                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
++                .build()
++            WorkManager.getInstance(applicationContext).enqueue(work)
++            Log.d("Solvit", "Queued ${request.status} for retry")
++        } catch (e: Exception) {
++            Log.e("Solvit", "Could not queue event for retry: ${e.message}")
++        }
++    }
++
+     private fun removeOverlay() {
+         handler.post {
+             countDownTimer?.cancel()
+@@ -324,4 +380,4 @@
+         Log.d("Solvit", "Service onDestroy")
+         removeOverlay()
+     }
+-}
+\ No newline at end of file
++}
+\ No newline at end of file
+diff -ruN -x build -x .gradle -x .idea -x '*.apk' smssender.orig/app/src/main/java/com/solvit/smssender/ui/theme/EventRequest.java smssender/app/src/main/java/com/solvit/smssender/ui/theme/EventRequest.java
+--- smssender.orig/app/src/main/java/com/solvit/smssender/ui/theme/EventRequest.java	2026-12-22 10:55:50.726454382 +0000
++++ smssender/app/src/main/java/com/solvit/smssender/ui/theme/EventRequest.java	2026-12-22 10:56:10.614432619 +0000
+@@ -6,12 +6,25 @@
+     public String target_phone;
+     public String status;
+     public String reg_no;
+-    
+-    public EventRequest(String agent_name, String type, String target_phone, String status, String reg_no) {
++    // Length of the call in seconds, from the phone's call log (0 when not a call or not answered).
++    public int duration;
++    // The build of this app, so the dashboard can show which agents are on the latest version.
++    public int app_version_code;
++    public String app_version_name;
++    // Epoch milliseconds when the event happened. Only set when an event is retried after the phone was offline;
++    // null (and therefore omitted) on the first attempt, where the server stamps the time itself.
++    public Long occurred_at;
++
++    public EventRequest(String agent_name, String type, String target_phone, String status, String reg_no,
++                        int duration, int app_version_code, String app_version_name, Long occurred_at) {
+         this.agent_name = agent_name;
+         this.type = type;
+         this.target_phone = target_phone;
+         this.status = status;
+         this.reg_no = reg_no;
++        this.duration = duration;
++        this.app_version_code = app_version_code;
++        this.app_version_name = app_version_name;
++        this.occurred_at = occurred_at;
+     }
+-}
+\ No newline at end of file
++}
+diff -ruN -x build -x .gradle -x .idea -x '*.apk' smssender.orig/app/src/main/java/com/solvit/smssender/ui/theme/EventWorker.kt smssender/app/src/main/java/com/solvit/smssender/ui/theme/EventWorker.kt
+--- smssender.orig/app/src/main/java/com/solvit/smssender/ui/theme/EventWorker.kt	2026-12-22 10:55:50.726468076 +0000
++++ smssender/app/src/main/java/com/solvit/smssender/ui/theme/EventWorker.kt	2026-12-22 10:56:10.616390593 +0000
+@@ -4,51 +4,57 @@
+ import android.util.Log
+ import androidx.work.CoroutineWorker
+ import androidx.work.WorkerParameters
+-import retrofit2.Retrofit
+-import retrofit2.converter.gson.GsonConverterFactory
+-import retrofit2.http.Body
+-import retrofit2.http.POST
++import com.solvit.smssender.ui.theme.ApiClient
++import com.solvit.smssender.ui.theme.EventRequest
+ 
++/**
++ * Re-sends an event that could not be delivered the first time (no data, server asleep or briefly failing).
++ * WorkManager runs it again, with a growing delay, as soon as the phone has a network connection, so a missed call is
++ * no longer lost when it happens while the phone is offline. The event keeps the time it really happened.
++ */
+ class EventWorker(appContext: Context, workerParams: WorkerParameters) :
+     CoroutineWorker(appContext, workerParams) {
+ 
+-    interface DashboardApi {
+-        @POST("api/log-event")
+-        suspend fun logEvent(@Body event: Map<String, String>): retrofit2.Response<Unit>
+-    }
+-
+     override suspend fun doWork(): Result {
+-        val agentName = inputData.getString("agent_name") ?: "Unknown Agent"
+-        val type = inputData.getString("type") ?: "CALL"
+-        val phone = inputData.getString("target_phone") ?: "Unknown"
+-        val status = inputData.getString("status") ?: "UNKNOWN"
++        // Give up after a day or so of trying rather than retrying forever.
++        if (runAttemptCount >= 20) {
++            Log.e("SolvitWorker", "Giving up on event after $runAttemptCount attempts")
++            return Result.failure()
++        }
+ 
+-        val eventData = mapOf(
+-            "agent_name" to agentName,
+-            "type" to type,
+-            "target_phone" to phone,
+-            "status" to status
++        val request = EventRequest(
++            inputData.getString("agent_name") ?: "Unknown Agent",
++            inputData.getString("type") ?: "CALL",
++            inputData.getString("target_phone") ?: "Unknown",
++            inputData.getString("status") ?: "UNKNOWN",
++            inputData.getString("reg_no") ?: "",
++            inputData.getInt("duration", 0),
++            inputData.getInt("app_version_code", 0),
++            inputData.getString("app_version_name") ?: "",
++            inputData.getLong("occurred_at", 0L).takeIf { it > 0L }
+         )
+ 
+         return try {
+-            val retrofit = Retrofit.Builder()
+-                .baseUrl("https://sms-sender-7pbe.onrender.com/") // Replace with your actual URL
+-                .addConverterFactory(GsonConverterFactory.create())
+-                .build()
+-
+-            val api = retrofit.create(DashboardApi::class.java)
+-            val response = api.logEvent(eventData)
+-
+-            if (response.isSuccessful) {
+-                Log.d("SolvitWorker", "✅ Event synced successfully")
+-                Result.success()
+-            } else {
+-                Log.e("SolvitWorker", "❌ Sync failed: ${response.code()}")
+-                Result.retry()
++            val response = ApiClient.getApiService().logEvent(request).execute()
++            when {
++                response.isSuccessful -> {
++                    Log.d("SolvitWorker", "Event synced successfully")
++                    Result.success()
++                }
++                // The server or network had a problem: try again later.
++                response.code() >= 500 || response.code() == 408 || response.code() == 429 -> {
++                    Log.e("SolvitWorker", "Sync failed (${response.code()}), will retry")
++                    Result.retry()
++                }
++                // The server rejected the event itself: sending it again will not help.
++                else -> {
++                    Log.e("SolvitWorker", "Sync rejected (${response.code()}), dropping event")
++                    Result.failure()
++                }
+             }
+         } catch (e: Exception) {
+-            Log.e("SolvitWorker", "Error syncing event", e)
++            Log.e("SolvitWorker", "Error syncing event, will retry", e)
+             Result.retry()
+         }
+     }
+-}
+\ No newline at end of file
++}

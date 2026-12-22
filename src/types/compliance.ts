@@ -23,7 +23,9 @@ export interface SystemSettings {
   working_hours_schedule: WorkingHoursSchedule;
   clock_mode: 'working_hours' | 'continuous_24_7'; // default working_hours
   min_connection_duration: number; // in seconds, default 0
-  unreturned_call_min_duration: number; // seconds an outgoing call must last to count as a successful return, default 30
+  unreturned_call_min_duration: number; // seconds a call must last to count as a successful return, default 30
+  unreturned_stale_after_days: number; // unreturned calls older than this many days are counted as stale, default 14
+  latest_app_version_code: number; // newest Android app build agents should be running, default 3
   daily_summary_enabled: boolean;
   daily_summary_recipients: string[];
   daily_summary_last_sent_date?: string | null;
@@ -58,6 +60,8 @@ export const DEFAULT_SETTINGS: SystemSettings = {
   clock_mode: 'working_hours',
   min_connection_duration: 0,
   unreturned_call_min_duration: 30,
+  unreturned_stale_after_days: 14,
+  latest_app_version_code: 3,
   daily_summary_enabled: false,
   daily_summary_recipients: [],
   daily_summary_last_sent_date: null,

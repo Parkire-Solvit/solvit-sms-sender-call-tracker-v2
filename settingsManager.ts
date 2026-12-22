@@ -10,6 +10,14 @@ import {
 /** Longest duration the setting accepts, in seconds (matches the 10 minute limit of the existing duration setting). */
 export const MAX_UNRETURNED_CALL_DURATION_SECONDS = 600;
 
+/** A whole number from `min` to `max`. Anything that is not a finite number keeps the fallback. */
+export function sanitizeWholeNumber(value: unknown, fallback: number, min: number, max: number): number {
+  if (value === null || value === undefined || value === '') return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
 /** A whole number of seconds from 0 to 600. Anything that is not a finite number keeps the fallback. */
 export function sanitizeUnreturnedCallDuration(value: unknown, fallback: number): number {
   if (value === null || value === undefined || value === '') return fallback;
@@ -67,6 +75,12 @@ export async function getSystemSettings(db: DbAdapter): Promise<SystemSettings> 
         row.unreturned_call_min_duration,
         DEFAULT_SETTINGS.unreturned_call_min_duration
       ),
+      unreturned_stale_after_days: sanitizeWholeNumber(
+        row.unreturned_stale_after_days, DEFAULT_SETTINGS.unreturned_stale_after_days, 1, 365
+      ),
+      latest_app_version_code: sanitizeWholeNumber(
+        row.latest_app_version_code, DEFAULT_SETTINGS.latest_app_version_code, 0, 1_000_000
+      ),
       daily_summary_enabled: row.daily_summary_enabled === true || row.daily_summary_enabled === 1 || row.daily_summary_enabled === '1',
       daily_summary_recipients: String(row.daily_summary_recipients || '').split(',').map((value) => value.trim()).filter(Boolean),
       daily_summary_last_sent_date: row.daily_summary_last_sent_date || null,
@@ -118,6 +132,14 @@ export async function updateSystemSettings(
       incoming.unreturned_call_min_duration !== undefined
         ? sanitizeUnreturnedCallDuration(incoming.unreturned_call_min_duration, current.unreturned_call_min_duration)
         : current.unreturned_call_min_duration,
+    unreturned_stale_after_days:
+      incoming.unreturned_stale_after_days !== undefined
+        ? sanitizeWholeNumber(incoming.unreturned_stale_after_days, current.unreturned_stale_after_days, 1, 365)
+        : current.unreturned_stale_after_days,
+    latest_app_version_code:
+      incoming.latest_app_version_code !== undefined
+        ? sanitizeWholeNumber(incoming.latest_app_version_code, current.latest_app_version_code, 0, 1_000_000)
+        : current.latest_app_version_code,
     daily_summary_enabled:
       incoming.daily_summary_enabled !== undefined ? Boolean(incoming.daily_summary_enabled) : current.daily_summary_enabled,
     daily_summary_recipients:
@@ -188,6 +210,21 @@ export async function updateSystemSettings(
     });
   }
 
+  if (current.unreturned_stale_after_days !== updated.unreturned_stale_after_days) {
+    changesToLog.push({
+      key: 'unreturned_stale_after_days',
+      oldVal: `${current.unreturned_stale_after_days} days`,
+      newVal: `${updated.unreturned_stale_after_days} days`,
+    });
+  }
+  if (current.latest_app_version_code !== updated.latest_app_version_code) {
+    changesToLog.push({
+      key: 'latest_app_version_code',
+      oldVal: String(current.latest_app_version_code),
+      newVal: String(updated.latest_app_version_code),
+    });
+  }
+
   const oldSchedStr = JSON.stringify(current.working_hours_schedule);
   const newSchedStr = JSON.stringify(updated.working_hours_schedule);
   if (oldSchedStr !== newSchedStr) {
@@ -202,8 +239,8 @@ export async function updateSystemSettings(
   const schedJson = JSON.stringify(updated.working_hours_schedule);
   await db.execute(
       `INSERT INTO system_settings 
-       (id, callback_window_minutes, reconnection_window_minutes, sms_followup_enabled, sms_deadline_minutes, sms_template, working_hours_schedule, clock_mode, min_connection_duration, unreturned_call_min_duration, daily_summary_enabled, daily_summary_recipients, daily_summary_last_sent_date)
-       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       (id, callback_window_minutes, reconnection_window_minutes, sms_followup_enabled, sms_deadline_minutes, sms_template, working_hours_schedule, clock_mode, min_connection_duration, unreturned_call_min_duration, unreturned_stale_after_days, latest_app_version_code, daily_summary_enabled, daily_summary_recipients, daily_summary_last_sent_date)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET
          callback_window_minutes = EXCLUDED.callback_window_minutes,
          reconnection_window_minutes = EXCLUDED.reconnection_window_minutes,
@@ -214,6 +251,8 @@ export async function updateSystemSettings(
          clock_mode = EXCLUDED.clock_mode,
          min_connection_duration = EXCLUDED.min_connection_duration,
          unreturned_call_min_duration = EXCLUDED.unreturned_call_min_duration,
+         unreturned_stale_after_days = EXCLUDED.unreturned_stale_after_days,
+         latest_app_version_code = EXCLUDED.latest_app_version_code,
          daily_summary_enabled = EXCLUDED.daily_summary_enabled,
          daily_summary_recipients = EXCLUDED.daily_summary_recipients,
          daily_summary_last_sent_date = EXCLUDED.daily_summary_last_sent_date,
@@ -228,6 +267,8 @@ export async function updateSystemSettings(
         updated.clock_mode,
         updated.min_connection_duration,
         updated.unreturned_call_min_duration,
+        updated.unreturned_stale_after_days,
+        updated.latest_app_version_code,
         updated.daily_summary_enabled,
         updated.daily_summary_recipients.join(', '),
         updated.daily_summary_last_sent_date,

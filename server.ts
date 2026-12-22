@@ -6,7 +6,8 @@ import { initDatabase, getDb, getPostgresPool } from "./db";
 import { getSystemSettings, updateSystemSettings, getSettingsChangeLogs, updateDailySummaryLastSentDate } from "./settingsManager";
 import { generateAndSendDailySummary, getNairobiDate } from './dailySummaryEmail';
 import { evaluateCompliance, RawEvent, RawAgent } from "./complianceEngine";
-import { computeUnreturnedCalls } from "./unreturnedCalls";
+import { computeUnreturnedCalls, forDisplay, PERIOD_ORDER, UnreturnedCallsResult } from "./unreturnedCalls";
+import { appStatus, parseOccurredAt, parseReportedVersionCode, parseReportedVersionName } from "./agentAppStatus";
 import { attachAuth, authContext, clearAdminSession, requireAdmin, requireAuth, requireSection, setUserSession } from './server/auth/adminSession';
 import { loadAuthContext } from './server/auth/accountLoader';
 import { createUserAccount, listAgentOptions, listUserAccounts, updateUserAccount } from './server/auth/userAccounts';
@@ -332,6 +333,8 @@ async function startServer() {
     const finalName = (name || agentName || agent_name || "").trim();
 
     if (!finalName) return res.status(400).json({ error: "Name is required" });
+    const reportedCode = parseReportedVersionCode(req.body.app_version_code);
+    const reportedName = parseReportedVersionName(req.body.app_version_name);
 
     try {
       await db.execute(
@@ -342,6 +345,12 @@ async function startServer() {
              last_active_at = CURRENT_TIMESTAMP`,
           [finalName, phone_number || null]
         );
+      if (reportedCode !== null && finalName.toLowerCase() !== "unknown agent") {
+        await db.execute(
+          `UPDATE agents SET app_version_code = ?, app_version_name = ?, app_version_seen_at = CURRENT_TIMESTAMP WHERE name = ?`,
+          [reportedCode, reportedName, finalName]
+        );
+      }
 
       const agent = await db.queryOne("SELECT * FROM agents WHERE name = ?", [finalName]);
       res.json({ success: true, agent_id: agent?.id });
@@ -382,6 +391,10 @@ async function startServer() {
     const finalTargetPhone = rawTargetPhone.replace(/[^\d+]/g, "");
     const finalRegNo = (reg_no || regNo || "").trim();
     const finalDuration = typeof duration === "number" ? Math.max(0, Math.floor(duration)) : 0;
+    // Builds from 1.2 report their own version, and the time of the call when an event is retried after being offline.
+    const reportedCode = parseReportedVersionCode(req.body.app_version_code);
+    const reportedName = parseReportedVersionName(req.body.app_version_name);
+    const occurredAt = parseOccurredAt(req.body.occurred_at);
 
     console.log(`[API] Event received: ${eventType} from "${name}" to ${finalTargetPhone} (${eventStatus}, dur=${finalDuration}s)`);
 
@@ -481,14 +494,21 @@ async function startServer() {
       const resolvedAgentId = agent?.id || null;
 
       const result = await db.execute(
-        `INSERT INTO events (agent_id, type, target_phone, status, duration, reg_no)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [resolvedAgentId, eventType, finalTargetPhone, eventStatus, finalDuration, finalRegNo]
+        `INSERT INTO events (agent_id, type, target_phone, status, duration, reg_no, timestamp)
+         VALUES (?, ?, ?, ?, ?, ?, COALESCE(?::timestamptz, CURRENT_TIMESTAMP))`,
+        [resolvedAgentId, eventType, finalTargetPhone, eventStatus, finalDuration, finalRegNo, occurredAt ? occurredAt.toISOString() : null]
       );
 
-      // Update agent heartbeat
+      // Update agent heartbeat, and the app build the phone is running when it says so.
       if (resolvedAgentId) {
-        await db.execute("UPDATE agents SET last_active_at = CURRENT_TIMESTAMP WHERE id = ?", [resolvedAgentId]);
+        if (reportedCode !== null && name !== "Unknown Agent") {
+          await db.execute(
+            "UPDATE agents SET last_active_at = CURRENT_TIMESTAMP, app_version_code = ?, app_version_name = ?, app_version_seen_at = CURRENT_TIMESTAMP WHERE id = ?",
+            [reportedCode, reportedName, resolvedAgentId]
+          );
+        } else {
+          await db.execute("UPDATE agents SET last_active_at = CURRENT_TIMESTAMP WHERE id = ?", [resolvedAgentId]);
+        }
       }
 
       res.json({ success: true, id: result.lastInsertId });
@@ -1056,47 +1076,162 @@ function computeActivitySummary(events: any[], totalAgents: number = 0) {
     }
   });
 
-  // Calls Not Returned: missed inbound calls with no successful return yet. Deliberately ignores the dashboard's date,
-  // agent and tag filters: an unreturned customer must stay visible however old the call is.
-  app.get("/api/unreturned-calls", requireSection('call_activity'), async (_req, res) => {
+  // Calls Not Returned: missed inbound calls with no successful return yet, per agent and per period. Deliberately
+  // ignores the dashboard's date, agent and tag filters so an unreturned customer never drops out of view.
+  const loadUnreturnedCalls = async (settings: Awaited<ReturnType<typeof getSystemSettings>>): Promise<UnreturnedCallsResult> => {
+    const excludeInternal = "AND e.target_phone NOT IN (SELECT phone_number FROM internal_contacts)";
+    const options = {
+      minReturnSeconds: settings.unreturned_call_min_duration,
+      staleAfterDays: settings.unreturned_stale_after_days,
+      schedule: settings.working_hours_schedule,
+      now: new Date(),
+    };
+
+    const missed = await db.queryAll<any>(
+      `SELECT e.id, e.agent_id, e.target_phone, e.timestamp, COALESCE(a.name, 'Unknown Agent') AS agent_name
+       FROM events e
+       LEFT JOIN agents a ON e.agent_id = a.id
+       WHERE e.type = 'CALL' AND e.status IN ('MISSED', 'INCOMING_NOT_PICKED')
+       ${excludeInternal}
+       ORDER BY e.timestamp ASC`
+    );
+    if (missed.length === 0) return computeUnreturnedCalls([], [], [], options);
+
+    // Only calls after the earliest missed call can return it, so nothing older needs to be read. A call reaches the
+    // customer when an outgoing call CONNECTED or an inbound call was answered (INCOMING).
+    const since = new Date(missed[0].timestamp).toISOString();
+    const reached = await db.queryAll<any>(
+      `SELECT e.target_phone, e.timestamp, COALESCE(e.duration, 0) AS duration
+       FROM events e
+       WHERE e.type = 'CALL' AND e.status IN ('CONNECTED', 'INCOMING') AND e.timestamp >= ?
+       ${excludeInternal}`,
+      [since]
+    );
+    const attempts = await db.queryAll<any>(
+      `SELECT e.target_phone, e.timestamp
+       FROM events e
+       WHERE e.type = 'CALL' AND e.status IN ('OUTGOING', 'NOT_PICKED', 'FAILED', 'BUSY', 'NO_ANSWER') AND e.timestamp >= ?
+       ${excludeInternal}`,
+      [since]
+    );
+    return computeUnreturnedCalls(missed, reached, attempts, options);
+  };
+
+  // Administrators see every agent. An agent login sees only the customers that belong to its own linked agent.
+  const unreturnedScope = (req: express.Request): { all: boolean; agentId: number | null } => {
+    const account = authContext(req);
+    return account?.role === "admin" ? { all: true, agentId: null } : { all: false, agentId: account?.agentId ?? null };
+  };
+
+  app.get("/api/unreturned-calls", requireSection('call_activity'), async (req, res) => {
     try {
       const settings = await getSystemSettings(db);
-      const excludeInternal = "AND e.target_phone NOT IN (SELECT phone_number FROM internal_contacts)";
+      const scope = unreturnedScope(req);
+      const full = await loadUnreturnedCalls(settings);
+      const shown = forDisplay(full);
 
-      const missed = await db.queryAll<any>(
-        `SELECT e.id, e.agent_id, e.target_phone, e.timestamp, COALESCE(a.name, 'Unknown Agent') AS agent_name
-         FROM events e
-         LEFT JOIN agents a ON e.agent_id = a.id
-         WHERE e.type = 'CALL' AND e.status IN ('MISSED', 'INCOMING_NOT_PICKED')
-         ${excludeInternal}
-         ORDER BY e.timestamp ASC`
+      const roster = await db.queryAll<any>(
+        `SELECT id, name, archived_at, last_active_at, app_version_code, app_version_name, app_version_seen_at, needs_review
+         FROM agents WHERE name <> 'Unknown Agent' ORDER BY name ASC`
       );
+      const rosterById = new Map<number, any>(roster.map((row) => [Number(row.id), row]));
+      const withApp = (agentId: number | null) => {
+        const row = agentId === null ? null : rosterById.get(agentId);
+        return {
+          archived: Boolean(row?.archived_at),
+          last_active_at: row?.last_active_at ? new Date(row.last_active_at).toISOString() : null,
+          app: {
+            status: appStatus(row?.app_version_code, settings.latest_app_version_code),
+            version_code: row?.app_version_code ?? null,
+            version_name: row?.app_version_name ?? null,
+            seen_at: row?.app_version_seen_at ? new Date(row.app_version_seen_at).toISOString() : null,
+          },
+        };
+      };
 
-      if (missed.length === 0) {
-        return res.json(computeUnreturnedCalls([], [], [], settings.unreturned_call_min_duration, new Date()));
+      // Every active agent appears, even with nothing waiting, so their app status is always visible.
+      const listed = new Map<number, (typeof shown.result.agents)[number]>();
+      for (const agent of shown.result.agents) if (agent.agent_id !== null) listed.set(agent.agent_id, agent);
+      const agents = shown.result.agents.map((agent) => ({ ...agent, ...withApp(agent.agent_id) }));
+      for (const row of roster) {
+        const id = Number(row.id);
+        if (listed.has(id) || row.archived_at || row.needs_review) continue;
+        agents.push({
+          agent_id: id,
+          agent_name: row.name,
+          counts: { today: 0, yesterday: 0, recent: 0, older: 0, stale: 0, total: 0 },
+          items: [],
+          ...withApp(id),
+        });
       }
 
-      // Only calls after the earliest missed call can return it, so nothing older needs to be read.
-      const since = new Date(missed[0].timestamp).toISOString();
-      const connected = await db.queryAll<any>(
-        `SELECT e.target_phone, e.timestamp, COALESCE(e.duration, 0) AS duration
-         FROM events e
-         WHERE e.type = 'CALL' AND e.status = 'CONNECTED' AND e.timestamp >= ?
-         ${excludeInternal}`,
-        [since]
-      );
-      const attempts = await db.queryAll<any>(
-        `SELECT e.target_phone, e.timestamp
-         FROM events e
-         WHERE e.type = 'CALL' AND e.status IN ('OUTGOING', 'NOT_PICKED', 'FAILED', 'BUSY', 'NO_ANSWER') AND e.timestamp >= ?
-         ${excludeInternal}`,
-        [since]
-      );
+      const visible = scope.all ? agents : agents.filter((agent) => agent.agent_id !== null && agent.agent_id === scope.agentId);
+      const totals = scope.all
+        ? shown.result.totals
+        : visible.reduce(
+            (sum, agent) => {
+              for (const key of PERIOD_ORDER) sum[key] += agent.counts[key];
+              sum.total += agent.counts.total;
+              return sum;
+            },
+            { today: 0, yesterday: 0, recent: 0, older: 0, stale: 0, total: 0 }
+          );
 
-      res.json(computeUnreturnedCalls(missed, connected, attempts, settings.unreturned_call_min_duration, new Date()));
+      res.json({
+        scope: scope.all ? "all" : "own",
+        agents: visible,
+        totals,
+        periods: shown.result.periods,
+        min_return_seconds: shown.result.min_return_seconds,
+        latest_app_version_code: settings.latest_app_version_code,
+        truncated: scope.all ? shown.truncated : 0,
+        generated_at: shown.result.generated_at,
+      });
     } catch (err) {
       console.error("[API] unreturned-calls error:", err);
       res.status(500).json({ error: "Failed to compute unreturned calls" });
+    }
+  });
+
+  // The full list, stale customers included, as a spreadsheet.
+  app.get("/api/unreturned-calls/export", requireSection('call_activity'), async (req, res) => {
+    try {
+      const settings = await getSystemSettings(db);
+      const scope = unreturnedScope(req);
+      const full = await loadUnreturnedCalls(settings);
+      const periodNames: Record<string, string> = {
+        yesterday: full.periods.yesterday_label,
+        today: "Today",
+        recent: "Last 7 days",
+        older: `8 to ${full.periods.stale_after_days} days`,
+        stale: `Stale (over ${full.periods.stale_after_days} days)`,
+      };
+      const nairobi = (iso: string) =>
+        new Date(iso).toLocaleString("en-GB", { timeZone: "Africa/Nairobi", hour12: false });
+      const rows = full.agents
+        .filter((agent) => scope.all || (agent.agent_id !== null && agent.agent_id === scope.agentId))
+        .flatMap((agent) =>
+          agent.items.map((item) => ({
+            Agent: item.agent_name,
+            Period: periodNames[item.period],
+            "Customer number": item.phone,
+            "Missed calls": item.missed_attempts,
+            "First missed (Nairobi)": nairobi(item.first_missed_at),
+            "Latest missed (Nairobi)": nairobi(item.last_missed_at),
+            "Waiting (days)": Math.round((item.waiting_minutes / 1440) * 10) / 10,
+            "Our callback attempts": item.callback_attempts_since,
+            "Connected but too short": item.too_short_returns,
+          }))
+        );
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(rows), "Calls Not Returned");
+      const buffer = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" });
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", `attachment; filename="calls-not-returned-${new Date().toISOString().slice(0, 10)}.xlsx"`);
+      res.send(buffer);
+    } catch (err) {
+      console.error("[API] unreturned-calls export error:", err);
+      res.status(500).json({ error: "Failed to export unreturned calls" });
     }
   });
 
