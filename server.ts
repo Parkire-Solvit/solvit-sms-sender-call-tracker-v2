@@ -5,6 +5,7 @@ import { initDatabase, getDb, getPostgresPool } from "./db";
 import { getSystemSettings, updateSystemSettings, getSettingsChangeLogs, updateDailySummaryLastSentDate } from "./settingsManager";
 import { generateAndSendDailySummary, getNairobiDate } from './dailySummaryEmail';
 import { evaluateCompliance, RawEvent, RawAgent } from "./complianceEngine";
+import { computeUnreturnedCalls } from "./unreturnedCalls";
 import { attachAuth, authContext, clearAdminSession, requireAdmin, requireAuth, requireSection, setUserSession } from './server/auth/adminSession';
 import { loadAuthContext } from './server/auth/accountLoader';
 import { createUserAccount, listAgentOptions, listUserAccounts, updateUserAccount } from './server/auth/userAccounts';
@@ -1051,6 +1052,50 @@ function computeActivitySummary(events: any[], totalAgents: number = 0) {
     } catch (err) {
       console.error("[API] compliance-stats error:", err);
       res.status(500).json({ error: "Failed to compute compliance stats" });
+    }
+  });
+
+  // Calls Not Returned: missed inbound calls with no successful return yet. Deliberately ignores the dashboard's date,
+  // agent and tag filters: an unreturned customer must stay visible however old the call is.
+  app.get("/api/unreturned-calls", requireSection('call_activity'), async (_req, res) => {
+    try {
+      const settings = await getSystemSettings(db);
+      const excludeInternal = "AND e.target_phone NOT IN (SELECT phone_number FROM internal_contacts)";
+
+      const missed = await db.queryAll<any>(
+        `SELECT e.id, e.agent_id, e.target_phone, e.timestamp, COALESCE(a.name, 'Unknown Agent') AS agent_name
+         FROM events e
+         LEFT JOIN agents a ON e.agent_id = a.id
+         WHERE e.type = 'CALL' AND e.status IN ('MISSED', 'INCOMING_NOT_PICKED')
+         ${excludeInternal}
+         ORDER BY e.timestamp ASC`
+      );
+
+      if (missed.length === 0) {
+        return res.json(computeUnreturnedCalls([], [], [], settings.unreturned_call_min_duration, new Date()));
+      }
+
+      // Only calls after the earliest missed call can return it, so nothing older needs to be read.
+      const since = new Date(missed[0].timestamp).toISOString();
+      const connected = await db.queryAll<any>(
+        `SELECT e.target_phone, e.timestamp, COALESCE(e.duration, 0) AS duration
+         FROM events e
+         WHERE e.type = 'CALL' AND e.status = 'CONNECTED' AND e.timestamp >= ?
+         ${excludeInternal}`,
+        [since]
+      );
+      const attempts = await db.queryAll<any>(
+        `SELECT e.target_phone, e.timestamp
+         FROM events e
+         WHERE e.type = 'CALL' AND e.status IN ('OUTGOING', 'NOT_PICKED', 'FAILED', 'BUSY', 'NO_ANSWER') AND e.timestamp >= ?
+         ${excludeInternal}`,
+        [since]
+      );
+
+      res.json(computeUnreturnedCalls(missed, connected, attempts, settings.unreturned_call_min_duration, new Date()));
+    } catch (err) {
+      console.error("[API] unreturned-calls error:", err);
+      res.status(500).json({ error: "Failed to compute unreturned calls" });
     }
   });
 

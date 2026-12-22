@@ -52,6 +52,7 @@ import { ContactHistoryModal } from './components/ContactHistoryModal';
 import { ComplianceAgentTable } from './components/ComplianceAgentTable';
 import { SearchContactBar } from './components/SearchContactBar';
 import { ConsolidatedMetricCards } from './components/ConsolidatedMetricCards';
+import { UnreturnedCallsPanel } from './components/UnreturnedCallsPanel';
 import { CardDrilldownModal, DrilldownCardType } from './components/CardDrilldownModal';
 import { InsuranceCallbackSection } from './components/InsuranceCallbackSection';
 import { AgentPerformanceNarrative } from './components/AgentPerformanceNarrative';
@@ -920,6 +921,12 @@ function ComplianceAdminDashboard({
 
   return (
     <div className="max-w-7xl mx-auto px-6 py-6 space-y-6">
+      {/* 0. CALLS NOT RETURNED: leads the homepage and ignores the filters below */}
+      <UnreturnedCallsPanel
+        minReturnSeconds={complianceStats?.settings?.unreturned_call_min_duration}
+        onInspectContact={(phone) => onInspectContact(phone)}
+      />
+
       {/* Top Filter and Controls Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
         <div>
