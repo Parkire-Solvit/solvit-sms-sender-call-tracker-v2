@@ -23,6 +23,7 @@ export interface SystemSettings {
   working_hours_schedule: WorkingHoursSchedule;
   clock_mode: 'working_hours' | 'continuous_24_7'; // default working_hours
   min_connection_duration: number; // in seconds, default 0
+  unreturned_call_min_duration: number; // seconds an outgoing call must last to count as a successful return, default 30
   daily_summary_enabled: boolean;
   daily_summary_recipients: string[];
   daily_summary_last_sent_date?: string | null;
@@ -56,6 +57,7 @@ export const DEFAULT_SETTINGS: SystemSettings = {
   working_hours_schedule: DEFAULT_WORKING_HOURS,
   clock_mode: 'working_hours',
   min_connection_duration: 0,
+  unreturned_call_min_duration: 30,
   daily_summary_enabled: false,
   daily_summary_recipients: [],
   daily_summary_last_sent_date: null,

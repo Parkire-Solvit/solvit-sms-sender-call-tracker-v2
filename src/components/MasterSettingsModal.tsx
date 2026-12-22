@@ -27,6 +27,7 @@ import {
   UserCheck,
   UserX,
   RefreshCw,
+  PhoneMissed,
 } from 'lucide-react';
 import { SystemSettings, SettingsChangeLog, DEFAULT_SETTINGS } from '../types/compliance';
 import { CallbackSettings, UserAccount, ChannelPartnerAllocation, AgentLinkOption } from '../types/callbacks';
@@ -726,6 +727,43 @@ export const MasterSettingsModal: React.FC<MasterSettingsModalProps> = ({
                     <div className="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-lg flex items-center gap-2">
                       <Info className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
                       <span>Set to 0 if any connection status counts. If set to e.g. 10s, accidental 1-second pick-and-drops will not clear obligations.</span>
+                    </div>
+                  </div>
+
+                  <div className="p-5 rounded-xl border border-slate-200 bg-white shadow-xs space-y-3">
+                    <div className="flex items-start justify-between">
+                      <div className="flex items-center gap-2.5">
+                        <div className="p-2 rounded-lg bg-rose-50 text-rose-600">
+                          <PhoneMissed className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900">Calls Not Returned: Minimum Return Call Length</h3>
+                          <p className="text-xs text-slate-500">
+                            An outgoing call must connect and last at least this many seconds to count as a successful return of a missed inbound call.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="input-unreturned-call-min-duration"
+                          type="number"
+                          min="0"
+                          max="600"
+                          value={settings.unreturned_call_min_duration}
+                          onChange={(e) =>
+                            setSettings({
+                              ...settings,
+                              unreturned_call_min_duration: Math.min(600, Math.max(0, parseInt(e.target.value) || 0)),
+                            })
+                          }
+                          className="w-24 px-3 py-1.5 text-right font-mono font-bold text-slate-900 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-amber-500 focus:border-amber-500 outline-none"
+                        />
+                        <span className="text-xs font-semibold text-slate-500">seconds</span>
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-lg flex items-center gap-2">
+                      <Info className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                      <span>Applies only to the Calls Not Returned panel on the homepage. It does not change the Minimum Connected Call Duration above, so existing compliance figures are unaffected. Default is 30 seconds.</span>
                     </div>
                   </div>
 
