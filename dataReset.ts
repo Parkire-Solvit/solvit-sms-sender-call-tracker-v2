@@ -186,9 +186,10 @@ function exclusive<T>(fn: () => Promise<T>): Promise<T> {
 // ---------------------------------------------------------------------------
 
 async function getTotals(db: Q, cfg: SectionConfig) {
-  const jobs = await db.queryOne<{ total: unknown; open: unknown; max_id: unknown }>(
+  const jobs = await db.queryOne<{ total: unknown; open: unknown; held: unknown; archived: unknown; max_id: unknown }>(
     `SELECT COUNT(*) AS total,
-            SUM(CASE WHEN status = 'AMBER' THEN 1 ELSE 0 END) AS open,
+            ${cfg.jobs === 'callback_jobs' ? 'COUNT(held_at) AS held, COUNT(archived_at) AS archived,' : '0 AS held, 0 AS archived,'}
+            SUM(CASE WHEN status = 'AMBER' ${cfg.jobs === 'callback_jobs' ? 'AND archived_at IS NULL AND held_at IS NULL' : ''} THEN 1 ELSE 0 END) AS open,
             COALESCE(MAX(id), 0) AS max_id
      FROM ${cfg.jobs}`
   );
@@ -199,7 +200,8 @@ async function getTotals(db: Q, cfg: SectionConfig) {
   return {
     jobs: total,
     open,
-    closed: total - open,
+    held: n(jobs?.held), archived: n(jobs?.archived),
+    closed: total - open - n(jobs?.held) - n(jobs?.archived),
     logs: n(logs?.c),
     phones: phones ? n(phones.c) : 0,
     max_job_id: n(jobs?.max_id),
@@ -250,9 +252,12 @@ async function getLastUpload(db: Q, cfg: SectionConfig): Promise<LastUploadInfo 
   const worked = await db.queryOne<{ c: unknown }>(WORKED_SQL(cfg), [id]);
   const createdCount = n(created?.c);
   const closedCount = n(closed?.c);
-  const canUndo = createdCount + closedCount > 0;
+  const hasArchived = cfg.jobs === "callback_jobs" && !!await db.queryOne(
+    "SELECT id FROM callback_jobs WHERE created_by_import_id = ? AND archived_at IS NOT NULL LIMIT 1", [id]);
+  const canUndo = !hasArchived && createdCount + closedCount > 0;
   let reason: string | null = null;
-  if (!canUndo) {
+  if (hasArchived) reason = "This upload contains archived vehicles. Restore them before undoing it.";
+  else if (!canUndo) {
     reason =
       n(row.new_records_count) + n(row.auto_closed_absent_count) > 0
         ? "This upload was made before undo tracking was added, so it cannot be undone."
@@ -281,7 +286,7 @@ export async function getDataResetPreview(db: DbAdapter, sectionRaw: unknown) {
     undo_requires_key: cfg.undoNeedsKey,
     delete_all_phrase: cfg.deleteAllPhrase,
     undo_phrase: UNDO_PHRASE,
-    totals: { jobs: totals.jobs, open: totals.open, closed: totals.closed, logs: totals.logs, phones: totals.phones },
+    totals: { held: totals.held, archived: totals.archived, jobs: totals.jobs, open: totals.open, closed: totals.closed, logs: totals.logs, phones: totals.phones },
     last_upload: lastUpload,
   };
 }

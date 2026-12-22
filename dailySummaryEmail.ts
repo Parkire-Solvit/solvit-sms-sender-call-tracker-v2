@@ -36,7 +36,7 @@ export async function generateAndSendDailySummary(
        FROM events WHERE timestamp >= ? AND timestamp < ?`,
       [start, end]
     ),
-    db.queryOne<{ count: number }>(`SELECT COUNT(*)::int AS count FROM callback_jobs WHERE status = 'AMBER'`),
+    db.queryOne<{ count: number }>(`SELECT COUNT(*)::int AS count FROM queued_callback_jobs WHERE status = 'AMBER'`),
     db.queryOne<{ count: number }>(
       `SELECT COUNT(*)::int AS count FROM callback_jobs WHERE closed_at >= ? AND closed_at < ?`,
       [start, end]

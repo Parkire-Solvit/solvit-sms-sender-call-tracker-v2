@@ -25,6 +25,7 @@ const POLICY: Record<string, string> = {
   "GET /api/session-ping": AUTH,
 
   // Administration
+  "GET /api/callback-handover": ADMIN, "POST /api/callback-handover": ADMIN,
   "POST /api/daily-summary/send-test": ADMIN,
   "GET /api/users": ADMIN, "GET /api/users/agent-options": ADMIN, "POST /api/users": ADMIN, "PATCH /api/users/:id": ADMIN, "POST /api/users/:id/reset-password": ADMIN,
   "GET /api/agents/needs-review": ADMIN, "POST /api/agents/:id/keep-separate": ADMIN, "POST /api/agents/:id/merge-into/:targetId": ADMIN,

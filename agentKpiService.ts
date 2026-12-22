@@ -249,7 +249,7 @@ export async function getCallbackAgentKpis(db: DbAdapter, nowMs: number = Date.n
   const rows = await db.queryAll<any>(
     `SELECT id, assigned_agent_id, client_phone, vehicle_reg, status, latest_outcome, closed_at, initiated_date, created_at
      FROM callback_jobs
-     WHERE status IN ('AMBER', 'GREEN', 'RED')`
+     WHERE held_at IS NULL AND (archived_at IS NULL OR status <> 'AMBER') AND status IN ('AMBER', 'GREEN', 'RED')`
   );
   const jobs = rows.map((r) => ({ ...r, id: num(r.id), assigned_agent_id: r.assigned_agent_id === null || r.assigned_agent_id === undefined ? null : num(r.assigned_agent_id) }));
   const open = jobs.filter((j) => j.status === "AMBER");
@@ -274,7 +274,7 @@ export async function getCallbackAgentKpis(db: DbAdapter, nowMs: number = Date.n
   // Agent conversion rate: callbacks an agent closed GREEN (scheduled) over all callbacks, with no date window,
   // overall and per agent. Callbacks closed because an upload no longer contained them are not conversions.
   const conversionRows = await db.queryAll<{ assigned_agent_id: unknown; status: string; latest_outcome: string | null; n: unknown }>(
-    `SELECT assigned_agent_id, status, latest_outcome, COUNT(*) AS n FROM callback_jobs WHERE status IN ('AMBER', 'GREEN', 'RED') GROUP BY assigned_agent_id, status, latest_outcome`
+    `SELECT assigned_agent_id, status, latest_outcome, COUNT(*) AS n FROM callback_jobs WHERE held_at IS NULL AND (archived_at IS NULL OR status <> 'AMBER') AND status IN ('AMBER', 'GREEN', 'RED') GROUP BY assigned_agent_id, status, latest_outcome`
   );
   const { overall, byAgent } = computeConversion(
     conversionRows.map((r) => ({

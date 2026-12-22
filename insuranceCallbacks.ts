@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { DbAdapter } from "./db";
 import { markImportRecords } from "./dataReset";
 import { 
@@ -169,7 +170,7 @@ export function normalizeRegAlphaNumeric(raw: string | null | undefined): string
  */
 export async function backfillAdditionalImportPhones(db: DbAdapter): Promise<number> {
   const jobs = await db.queryAll<{ id: number; client_phone_raw: string }>(
-    `SELECT id, client_phone_raw FROM callback_jobs WHERE client_phone_raw IS NOT NULL AND client_phone_raw != ''`
+    `SELECT id, client_phone_raw FROM queued_callback_jobs WHERE client_phone_raw IS NOT NULL AND client_phone_raw != ''`
   );
   let addedCount = 0;
   for (const job of jobs) {
@@ -233,7 +234,7 @@ export async function getCallbackSettings(db: DbAdapter): Promise<CallbackSettin
       disappearance_alert_percentage?: number;
     }
   >(
-    `SELECT id, staff_count, callback_team_tag, max_attempts, max_sms_attempts, disappearance_alert_fixed_count, disappearance_alert_percentage, updated_at FROM callback_settings WHERE id = 1`
+    `SELECT id, handover_days, staff_count, callback_team_tag, max_attempts, max_sms_attempts, disappearance_alert_fixed_count, disappearance_alert_percentage, updated_at FROM callback_settings WHERE id = 1`
   );
 
   let teamTag = "Callback Team";
@@ -297,7 +298,7 @@ export async function getCallbackSettings(db: DbAdapter): Promise<CallbackSettin
     max_attempts: maxAttempts,
     max_sms_attempts: maxSmsAttempts,
     disappearance_alert_fixed_count: fixedCount,
-    disappearance_alert_percentage: percentage,
+    disappearance_alert_percentage: percentage, handover_days: row?.handover_days ?? 60,
     active_agents: activeAgents,
     updated_at: row?.updated_at,
   };
@@ -308,9 +309,11 @@ export async function getCallbackSettings(db: DbAdapter): Promise<CallbackSettin
  */
 export async function updateCallbackSettings(
   db: DbAdapter,
-  updates: Partial<Pick<CallbackSettings, "staff_count" | "callback_team_tag" | "max_attempts" | "max_sms_attempts" | "disappearance_alert_fixed_count" | "disappearance_alert_percentage">>
+  updates: Partial<Pick<CallbackSettings, "staff_count" | "callback_team_tag" | "max_attempts" | "max_sms_attempts" | "disappearance_alert_fixed_count" | "disappearance_alert_percentage" | "handover_days">>
 ): Promise<CallbackSettings> {
   const current = await getCallbackSettings(db);
+  const days = Number(updates.handover_days ?? current.handover_days ?? 60);
+  if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error("Choose 1 to 3650 days.");
 
   const teamTag = updates.callback_team_tag !== undefined ? String(updates.callback_team_tag).trim() : current.callback_team_tag;
   const maxAttempts = updates.max_attempts !== undefined ? clampThreshold(updates.max_attempts, current.max_attempts) : current.max_attempts;
@@ -326,8 +329,8 @@ export async function updateCallbackSettings(
   const autoStaffCount = activeAgents.length;
 
   await db.execute(
-    `UPDATE callback_settings SET staff_count = ?, callback_team_tag = ?, max_attempts = ?, max_sms_attempts = ?, disappearance_alert_fixed_count = ?, disappearance_alert_percentage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1`,
-    [autoStaffCount, teamTag, maxAttempts, maxSmsAttempts, fixedCount, percentage]
+    `UPDATE callback_settings SET staff_count = ?, callback_team_tag = ?, max_attempts = ?, max_sms_attempts = ?, disappearance_alert_fixed_count = ?, disappearance_alert_percentage = ?, handover_days = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1`,
+    [autoStaffCount, teamTag, maxAttempts, maxSmsAttempts, fixedCount, percentage, days]
   );
 
   return {
@@ -337,7 +340,7 @@ export async function updateCallbackSettings(
     max_attempts: maxAttempts,
     max_sms_attempts: maxSmsAttempts,
     disappearance_alert_fixed_count: fixedCount,
-    disappearance_alert_percentage: percentage,
+    disappearance_alert_percentage: percentage, handover_days: days,
     active_agents: activeAgents,
   };
 }
@@ -368,7 +371,7 @@ export async function getChannelPartnerAllocations(db: DbAdapter): Promise<{
 
   const unallocatedRows = await db.queryAll<{ channel_partner: string }>(
     `SELECT DISTINCT channel_partner
-     FROM callback_jobs
+     FROM queued_callback_jobs
      WHERE channel_partner IS NOT NULL AND TRIM(channel_partner) != ''
        AND channel_partner NOT IN (SELECT channel_partner FROM channel_partner_allocations)
      ORDER BY channel_partner ASC`
@@ -403,7 +406,7 @@ export async function setChannelPartnerAllocation(
 
   // Immediately update every open AMBER vehicle for that partner to the new assigned_agent_id
   await db.execute(
-    `UPDATE callback_jobs 
+    `UPDATE queued_callback_jobs
      SET assigned_agent_id = ?, updated_at = CURRENT_TIMESTAMP 
      WHERE channel_partner = ? AND status = 'AMBER'`,
     [assignedAgentId, partner]
@@ -418,7 +421,7 @@ export async function reconcileClientAgentAssignments(db: DbAdapter): Promise<{ 
   const splitPhones = await db.queryAll<{ phone_normalised: string }>(
     `SELECT p.phone_normalised
      FROM callback_job_phones p
-     JOIN callback_jobs j ON p.callback_job_id = j.id
+     JOIN queued_callback_jobs j ON p.callback_job_id = j.id
      WHERE j.assigned_agent_id IS NOT NULL AND j.status = 'AMBER'
      GROUP BY p.phone_normalised
      HAVING COUNT(DISTINCT j.assigned_agent_id) > 1`
@@ -430,7 +433,7 @@ export async function reconcileClientAgentAssignments(db: DbAdapter): Promise<{ 
   for (const { phone_normalised } of splitPhones) {
     const earliest = await db.queryOne<{ assigned_agent_id: number }>(
       `SELECT j.assigned_agent_id
-       FROM callback_jobs j
+       FROM queued_callback_jobs j
        JOIN callback_job_phones p ON p.callback_job_id = j.id
        WHERE p.phone_normalised = ? AND j.assigned_agent_id IS NOT NULL
        ORDER BY j.first_imported_at ASC LIMIT 1`,
@@ -439,7 +442,7 @@ export async function reconcileClientAgentAssignments(db: DbAdapter): Promise<{ 
     if (!earliest) continue;
 
     const result = await db.execute(
-      `UPDATE callback_jobs SET assigned_agent_id = ?, updated_at = CURRENT_TIMESTAMP
+      `UPDATE queued_callback_jobs SET assigned_agent_id = ?, updated_at = CURRENT_TIMESTAMP
        WHERE id IN (SELECT callback_job_id FROM callback_job_phones WHERE phone_normalised = ?)
          AND status = 'AMBER' AND assigned_agent_id != ?`,
       [earliest.assigned_agent_id, phone_normalised, earliest.assigned_agent_id]
@@ -483,6 +486,10 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
   const importedBy = payload.imported_by || "Caroline";
 
   let newRecordsCount = 0;
+  let archived = 0, restored = 0, invalid = 0, duplicates = 0;
+  const seen = new Set<string>();
+  const prior = await db.queryOne<{id:string}>("SELECT max(id) AS id FROM callback_imports");
+  const fingerprint = createHash("sha256").update(JSON.stringify([fileName,rows,prior?.id]));
   let skippedOpenCount = 0;
   let skippedClosedCount = 0;
   const createdJobIds: number[] = [];
@@ -504,7 +511,9 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
     const rawPhone = String(row.client_phone || "").trim();
     const clientName = row.client_name ? String(row.client_name).trim() : null;
     const channelPartner = row.channel_partner ? String(row.channel_partner).trim() : null;
-    const initiatedDate = row.initiated_date ? String(row.initiated_date).trim() : null;
+    const dateText = String(row.initiated_date || "").trim();
+    const dayFirst = dateText.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+    const initiatedDate = dayFirst ? [dayFirst[3],dayFirst[2].padStart(2,"0"),dayFirst[1].padStart(2,"0")].join("-") : dateText || null;
     const brianReason = row.reason ? String(row.reason).trim() : null;
     const customerEmail = row.customer_email ? String(row.customer_email).trim() : null;
 
@@ -513,17 +522,26 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
 
     // Skip row only when no valid number is found or reg is empty
     if (!normReg || extractedPhones.length === 0) {
+      invalid++;
       continue;
     }
 
+    if (seen.has(normReg)) { duplicates++; continue; }
+    seen.add(normReg);
     const normPhone = extractedPhones[0];
 
     // Check if a callback_jobs row with this vehicle_reg already exists
-    const existing = await db.queryOne<{ id: number; status: string }>(
-      `SELECT id, status FROM callback_jobs WHERE vehicle_reg = ?`,
+    const existing = await db.queryOne<{ id: number; status: string; held_at: string; archived_at: string }>(
+      `SELECT id, status, held_at, archived_at FROM callback_jobs WHERE vehicle_reg = ? FOR UPDATE`,
       [normReg]
     );
 
+    fingerprint.update(JSON.stringify(existing ?? null));
+    if (existing?.archived_at) { archived++; continue; }
+    if (existing?.held_at) {
+      await db.execute("UPDATE callback_jobs SET held_at=NULL WHERE id=?", [existing.id]);
+      restored++;
+    }
     if (existing) {
       if (existing.status === "GREEN" || existing.status === "RED") {
         // Skip entirely. Do not update anything, including last_seen_in_import_at.
@@ -532,12 +550,12 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
         // Still AMBER: update last_seen_in_import_at to now. Update email if newly provided.
         if (customerEmail) {
           await db.execute(
-            `UPDATE callback_jobs SET last_seen_in_import_at = CURRENT_TIMESTAMP, customer_email = COALESCE(customer_email, ?) WHERE id = ?`,
+            `UPDATE queued_callback_jobs SET last_seen_in_import_at = CURRENT_TIMESTAMP, customer_email = COALESCE(customer_email, ?) WHERE id = ?`,
             [customerEmail, existing.id]
           );
         } else {
           await db.execute(
-            `UPDATE callback_jobs SET last_seen_in_import_at = CURRENT_TIMESTAMP WHERE id = ?`,
+            `UPDATE queued_callback_jobs SET last_seen_in_import_at = CURRENT_TIMESTAMP WHERE id = ?`,
             [existing.id]
           );
         }
@@ -554,7 +572,7 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
           );
         }
 
-        skippedOpenCount++;
+        if (!existing.held_at) skippedOpenCount++;
       }
     } else {
       // Find assigned_agent_id:
@@ -564,7 +582,7 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
       const placeholders = extractedPhones.map(() => "?").join(",");
       const existingClientAssignment = await db.queryOne<{ assigned_agent_id: number | null }>(
         `SELECT j.assigned_agent_id
-         FROM callback_jobs j
+         FROM queued_callback_jobs j
          LEFT JOIN callback_job_phones p ON p.callback_job_id = j.id
          WHERE (j.client_phone IN (${placeholders}) OR p.phone_normalised IN (${placeholders}))
            AND j.assigned_agent_id IS NOT NULL
@@ -621,6 +639,7 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
     }
   }
 
+  if (!seen.size) throw new Error("No valid registration and phone pairs found. Check the worksheet headings.");
   // Disappearance check
   const uploadRegs = new Set(
     rows.map((r) => normalizeVehicleReg(r.vehicle_reg)).filter(Boolean)
@@ -631,16 +650,16 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
 
   if (uploadRegs.size > 0) {
     const openJobs = await db.queryAll<{ id: number; vehicle_reg: string }>(
-      `SELECT id, vehicle_reg FROM callback_jobs WHERE status = 'AMBER'`
+      `SELECT id, vehicle_reg FROM queued_callback_jobs WHERE status = 'AMBER' FOR UPDATE`
     );
     missingJobs = openJobs.filter((job) => !uploadRegs.has(job.vehicle_reg));
   }
 
   const settings = await getCallbackSettings(db);
   const totalOpenRow = await db.queryOne<{ cnt: number }>(
-    `SELECT COUNT(*) as cnt FROM callback_jobs WHERE status = 'AMBER'`
+    `SELECT COUNT(*) as cnt FROM queued_callback_jobs WHERE status = 'AMBER'`
   );
-  const totalCurrentlyOpen = Number(totalOpenRow?.cnt || 0) - newRecordsCount;
+  const totalCurrentlyOpen = Number(totalOpenRow?.cnt || 0) - newRecordsCount - restored;
   const wouldCloseCount = missingJobs.length;
   const wouldClosePercentage = totalCurrentlyOpen > 0 ? Math.round((wouldCloseCount / totalCurrentlyOpen) * 100) : 0;
 
@@ -661,11 +680,14 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
     }
   }
 
-  const needsConfirmation = (exceedsCount || exceedsPercentage || !!filenameWarning) && !payload.confirmed;
+  const previewKey = fingerprint.update(JSON.stringify(missingJobs.map(j=>String(j.id)).sort())).digest("hex");
+  const needsConfirmation = payload.requirePreview
+    ? (!payload.confirmed || payload.previewKey !== previewKey)
+    : (exceedsCount || exceedsPercentage || !!filenameWarning) && !payload.confirmed;
 
   if (needsConfirmation) {
     return {
-      requiresConfirmation: true, wouldCloseCount, wouldClosePercentage, totalCurrentlyOpen, filenameWarning,
+      requiresConfirmation: true, previewKey, archived, restored, invalid, duplicates, wouldCloseCount, wouldClosePercentage, totalCurrentlyOpen, filenameWarning,
       row_count_total: rows.length, new_records_count: newRecordsCount,
       skipped_open_count: skippedOpenCount, skipped_closed_count: skippedClosedCount,
     };
@@ -673,7 +695,7 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
   {
     for (const job of missingJobs) {
       await db.execute(
-        `UPDATE callback_jobs
+        `UPDATE queued_callback_jobs
          SET status = 'GREEN', closed_at = CURRENT_TIMESTAMP, latest_outcome = 'ABSENT_FROM_LATEST_EXPORT', updated_at = CURRENT_TIMESTAMP
          WHERE id = ?`,
         [job.id]
@@ -720,11 +742,12 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
     new_records_count: newRecordsCount,
     skipped_open_count: skippedOpenCount,
     skipped_closed_count: skippedClosedCount,
-    auto_closed_absent_count: autoClosedAbsentCount,
+    auto_closed_absent_count: autoClosedAbsentCount, archived, restored, invalid, duplicates,
   };
 }
 
 export interface JobActivityMetrics {
+  last_sms_at?: string;
   attempt_count: number;
   sms_count: number;
   last_attempt_at: string | null;
@@ -920,7 +943,9 @@ export async function computeCallbackJobsActivity(
         const set = countedSmsEvents.get(jobKey)!;
         if (set.has(ev.id)) continue;
         set.add(ev.id);
-        result.get(job.id)!.sms_count += 1;
+        const activity = result.get(job.id)!;
+        activity.sms_count += 1;
+        activity.last_sms_at = ev.timestamp;
       }
     }
   }
@@ -967,7 +992,7 @@ export async function closeMaturedCallbackJobs(db: DbAdapter, jobId?: number): P
   const settings = await getCallbackSettings(db);
   const maxAttempts = settings.max_attempts;
 
-  let query = `SELECT id, vehicle_reg, client_phone, assigned_agent_id FROM callback_jobs WHERE status = 'AMBER'`;
+  let query = `SELECT id, vehicle_reg, client_phone, assigned_agent_id FROM queued_callback_jobs WHERE status = 'AMBER'`;
   const params: any[] = [];
   if (jobId !== undefined && jobId !== null) {
     query += ` AND id = ?`;
@@ -988,7 +1013,7 @@ export async function closeMaturedCallbackJobs(db: DbAdapter, jobId?: number): P
       const act = metricsMap.get(job.id) || { attempt_count: 0, sms_count: 0, last_attempt_at: null };
       if (hasReachedMaxAttempts(act, settings)) {
         await db.execute(
-          `UPDATE callback_jobs
+          `UPDATE queued_callback_jobs
            SET status = 'RED', closed_at = CURRENT_TIMESTAMP, latest_outcome = 'MAX_ATTEMPTS_REACHED', updated_at = CURRENT_TIMESTAMP
            WHERE id = ?`,
           [job.id]
@@ -1019,6 +1044,9 @@ export async function logCallbackOutcome(
   comment: string | null = null,
   loggedBy: string | null = null
 ): Promise<CallbackJob> {
+  if (!await db.queryOne("SELECT id FROM queued_callback_jobs WHERE id=?", [jobId])) {
+    throw new Error("Vehicle is no longer in the active list. Refresh the queue.");
+  }
   const cleanOutcome = String(outcome || "").trim().toUpperCase();
   const cleanComment = String(comment || "").trim();
   const cleanLoggedBy = String(loggedBy || "").trim() || "Agent";
@@ -1044,7 +1072,7 @@ export async function logCallbackOutcome(
   // Update callback_jobs
   if (resultingStatus === "GREEN" || resultingStatus === "RED") {
     await db.execute(
-      `UPDATE callback_jobs 
+      `UPDATE queued_callback_jobs
        SET status = ?, latest_outcome = ?, closed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP 
        WHERE id = ?`,
       [resultingStatus, cleanOutcome, jobId]
@@ -1052,7 +1080,7 @@ export async function logCallbackOutcome(
   } else {
     // If AMBER, leave closed_at untouched
     await db.execute(
-      `UPDATE callback_jobs 
+      `UPDATE queued_callback_jobs
        SET status = 'AMBER', latest_outcome = ?, updated_at = CURRENT_TIMESTAMP 
        WHERE id = ?`,
       [cleanOutcome, jobId]
@@ -1128,7 +1156,7 @@ export async function getCallbackJobs(
       j.closed_at,
       j.created_at,
       j.updated_at
-    FROM callback_jobs j
+    FROM queued_callback_jobs j
     LEFT JOIN agents a ON j.assigned_agent_id = a.id
     WHERE 1=1
   `;
@@ -1260,7 +1288,7 @@ export async function assignCallbackJob(
   applyToClient = true
 ): Promise<CallbackJob> {
   const job = await db.queryOne<{ id: number; client_phone: string; status: string }>(
-    `SELECT id, client_phone, status FROM callback_jobs WHERE id = ?`,
+    `SELECT id, client_phone, status FROM queued_callback_jobs WHERE id = ?`,
     [jobId]
   );
   if (!job) throw new Error(`Callback job with ID ${jobId} not found.`);
@@ -1283,7 +1311,7 @@ export async function assignCallbackJob(
 
   // Update target job (works for AMBER, GREEN, and RED)
   await db.execute(
-    `UPDATE callback_jobs SET assigned_agent_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+    `UPDATE queued_callback_jobs SET assigned_agent_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
     [agentId, jobId]
   );
 
@@ -1303,7 +1331,7 @@ export async function assignCallbackJob(
 
       const matchingOtherJobs = await db.queryAll<{ id: number }>(
         `SELECT DISTINCT j.id
-         FROM callback_jobs j
+         FROM queued_callback_jobs j
          LEFT JOIN callback_job_phones p ON p.callback_job_id = j.id
          WHERE (j.client_phone IN (${placeholders}) OR p.phone_normalised IN (${placeholders}))
            AND j.id != ?
@@ -1313,7 +1341,7 @@ export async function assignCallbackJob(
 
       for (const other of matchingOtherJobs) {
         await db.execute(
-          `UPDATE callback_jobs SET assigned_agent_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+          `UPDATE queued_callback_jobs SET assigned_agent_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
           [agentId, other.id]
         );
       }
@@ -1362,7 +1390,7 @@ export async function addPhoneToCallbackJob(
     throw new Error("Invalid phone number (must contain at least 9 digits).");
   }
 
-  const job = await db.queryOne<{ id: number }>("SELECT id FROM callback_jobs WHERE id = ?", [jobId]);
+  const job = await db.queryOne<{ id: number }>("SELECT id FROM queued_callback_jobs WHERE id = ?", [jobId]);
   if (!job) throw new Error(`Callback job with ID ${jobId} not found.`);
 
   await db.execute(
@@ -1454,7 +1482,7 @@ export async function getUnmatchedActivity(
     assigned_agent_name: string | null;
   }>(
     `SELECT j.id, j.vehicle_reg, j.vehicle_reg_raw, j.client_phone, j.assigned_agent_id, a.name as assigned_agent_name
-     FROM callback_jobs j
+     FROM queued_callback_jobs j
      LEFT JOIN agents a ON j.assigned_agent_id = a.id`
   );
 
@@ -1663,7 +1691,7 @@ export async function getMaxAttemptsReport(db: DbAdapter): Promise<MaxAttemptsRe
     assigned_agent_name: string | null;
   }>(
     `SELECT j.id, j.vehicle_reg, j.vehicle_reg_raw, j.client_name, j.client_phone, j.client_phone_raw, j.customer_email, j.channel_partner, j.initiated_date, j.first_imported_at, j.closed_at, j.assigned_agent_id, a.name as assigned_agent_name
-     FROM callback_jobs j
+     FROM queued_callback_jobs j
      LEFT JOIN agents a ON j.assigned_agent_id = a.id
      WHERE j.latest_outcome = 'MAX_ATTEMPTS_REACHED'
      ORDER BY j.channel_partner ASC, j.closed_at DESC`
@@ -1832,12 +1860,12 @@ export async function updateCallbackJobStatus(
 
   if (isClosed) {
     await db.execute(
-      `UPDATE callback_jobs SET status = ?, closed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      `UPDATE queued_callback_jobs SET status = ?, closed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
       [status, id]
     );
   } else {
     await db.execute(
-      `UPDATE callback_jobs SET status = 'AMBER', closed_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      `UPDATE queued_callback_jobs SET status = 'AMBER', closed_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
       [id]
     );
   }

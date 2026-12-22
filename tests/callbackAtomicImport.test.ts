@@ -8,7 +8,7 @@ test("failed imports and confirmation previews roll back provisional callback wr
   const tx = {
     async queryAll(sql: string) {
       if (sql.includes("FROM agents")) return [{id: 1, name: "Test"}];
-      if (sql.includes("SELECT id, vehicle_reg FROM callback_jobs")) return [{id: 1, vehicle_reg:"OLD"}];
+      if (sql.includes("SELECT id, vehicle_reg FROM queued_callback_jobs")) return [{id: 1, vehicle_reg:"OLD"}];
       return [];
     },
     async queryOne(sql: string) {

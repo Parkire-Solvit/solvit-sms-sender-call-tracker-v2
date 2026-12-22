@@ -1,3 +1,4 @@
+import { CallbackHandover } from "./CallbackHandover";
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import AgentKpiPanel from './AgentKpiPanel';
 import * as XLSX from 'xlsx';
@@ -1303,9 +1304,9 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
       const regAliases = ['vehiclereg', 'vehicleregistration', 'registrationnumber', 'regno', 'numberplate', 'plate', 'vehreg', 'carreg', 'registration', 'reg', 'asset'];
       const phoneAliases = ['phone', 'cell', 'cellno', 'mobile', 'telephone', 'clientcellno', 'clientphone', 'contact', 'mobilenumber'];
       const emailAliases = ['email', 'customeremail', 'clientemail', 'emailaddress', 'mail'];
-      const nameAliases = ['name', 'clientname', 'customername', 'client', 'customer', 'policyholder', 'insured'];
+      const nameAliases = ['clientname', 'customername', 'name', 'client', 'customer', 'policyholder', 'insured'];
       const partnerAliases = ['partner', 'channelpartner', 'insurance', 'underwriter', 'channel', 'company', 'broker'];
-      const dateAliases = ['date', 'initiateddate', 'dateinitiated', 'incidentdate', 'bookingdate', 'createddate'];
+      const dateAliases = ['initiateddate', 'dateinitiated', 'initiationdate', 'incidentdate', 'bookingdate', 'createddate', 'date'];
       const reasonAliases = ['reason', 'brianreason', 'remarks', 'notes', 'statusreason', 'comment'];
 
       const normalizeColName = (c: any) => String(c || '').trim().toLowerCase().replace(/[\s_\-.]+/g, '');
@@ -1330,8 +1331,10 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
         const headers = raw2D[headerRowIndex].map(normalizeColName);
         const findColIdx = (aliases: string[]) => {
           // Prefer an exact heading over incidental matches like "Registration Date".
-          const exact = headers.findIndex((h) => aliases.includes(h));
-          if (exact !== -1) return exact;
+          for (const alias of aliases) {
+            const exact = headers.indexOf(alias);
+            if (exact !== -1) return exact;
+          }
           for (const alias of aliases) {
             const index = headers.findIndex((h) => h.includes(alias));
             if (index !== -1) return index;
@@ -1356,7 +1359,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
             const val = row[idx];
             if (val === null || val === undefined) return '';
             if (val instanceof Date) {
-              return val.toISOString().split('T')[0];
+              return [val.getFullYear(), String(val.getMonth()+1).padStart(2,'0'), String(val.getDate()).padStart(2,'0')].join('-');
             }
             return String(val).replace(/\.0$/, '').trim();
           };
@@ -1448,6 +1451,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
           file_name: pendingConfirmation.fileName,
           imported_by: importedBy.trim() || 'Caroline',
           rows: pendingConfirmation.mappedRows,
+          previewKey: pendingConfirmation.summary.previewKey,
           confirmed: true,
         }),
       });
@@ -1465,6 +1469,11 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
       }
 
       const summary: CallbackImportSummary = await res.json();
+      if (summary.requiresConfirmation) {
+        setPendingConfirmation({...pendingConfirmation,summary});
+        setUploadError("The queue has changed. Review the updated preview.");
+        return;
+      }
       setPendingConfirmation(null);
       setUploadSummary(summary);
       setUploadFile(null);
@@ -1860,6 +1869,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
             {/* Management controls (admins only) */}
             {canManage && (
               <>
+                <CallbackHandover refresh={() => {fetchJobs(); setKpiRefreshToken(v=>v+1);}}/>
                 {/* Team Settings Button */}
                 <button
                   id="btn-open-callback-settings"
@@ -2192,7 +2202,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
             <div>
               <h4 className="text-sm font-bold text-emerald-950">Daily Export Successfully Processed</h4>
               <p className="text-xs text-emerald-800 mt-0.5">
-                <span className="font-bold text-emerald-900">{uploadSummary.new_records_count}</span> new vehicles queued •{' '}
+                <span className="font-bold text-emerald-900">{uploadSummary.new_records_count}</span> new vehicles queued, {uploadSummary.restored ?? 0} restored •{' '}
                 <span className="font-bold text-emerald-900">{uploadSummary.skipped_open_count}</span> already open (updated last seen) •{' '}
                 <span className="font-bold text-emerald-900">{uploadSummary.skipped_closed_count}</span> already completed •{' '}
                 <span className="font-bold text-emerald-900">{uploadSummary.auto_closed_absent_count || 0}</span> absent from export (auto-scheduled/closed Green).
@@ -3479,7 +3489,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
                   <div>
                     <h4 className="text-sm font-bold text-emerald-950">Daily Export Successfully Processed</h4>
                     <p className="text-xs text-slate-600 mt-1">
-                      <span className="font-bold text-emerald-700">{uploadSummary.new_records_count}</span> new vehicles queued •{' '}
+                      <span className="font-bold text-emerald-700">{uploadSummary.new_records_count}</span> new vehicles queued, {uploadSummary.restored ?? 0} restored •{' '}
                       <span className="font-bold text-emerald-700">{uploadSummary.skipped_open_count}</span> already open •{' '}
                       <span className="font-bold text-emerald-700">{uploadSummary.skipped_closed_count}</span> already completed
                       {uploadSummary.auto_closed_absent_count !== undefined && (
@@ -3496,7 +3506,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
                         <AlertCircle className="w-5 h-5 text-rose-600" />
                       </div>
                       <div className="space-y-1">
-                        <h4 className="text-sm font-bold text-rose-950">Safety Confirmation Required</h4>
+                        <h4 className="text-sm font-bold text-rose-950">Review scheduling upload</h4>
                         <p className="text-xs text-rose-900 leading-relaxed">
                           This file would mark <strong className="font-bold text-rose-950">{pendingConfirmation.summary.wouldCloseCount} of {pendingConfirmation.summary.totalCurrentlyOpen}</strong> currently open vehicles ({pendingConfirmation.summary.wouldClosePercentage}%) as Scheduled.
                         </p>
@@ -3514,7 +3524,10 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
                     )}
 
                     <div className="bg-white/80 p-3 rounded-xl border border-rose-200/70 text-xs text-slate-700 space-y-1">
-                      <div className="font-bold text-slate-900">Import preview. No changes have been saved.</div>
+                      <div className="font-bold text-slate-900">{pendingConfirmation.summary.row_count_total} rows reviewed. No changes saved.</div>
+                      <div>{pendingConfirmation.summary.restored} held vehicles will return to the queue</div>
+                      <div>{pendingConfirmation.summary.skipped_closed_count} closed and {pendingConfirmation.summary.archived} archived vehicles will stay unchanged</div>
+                      <div>{pendingConfirmation.summary.duplicates} duplicate and {pendingConfirmation.summary.invalid} invalid rows skipped</div>
                       <div>• {pendingConfirmation.summary.new_records_count} new vehicles will enter the queue</div>
                       <div>• {pendingConfirmation.summary.skipped_open_count} open vehicle timestamps will be refreshed</div>
                       <div>• {pendingConfirmation.summary.wouldCloseCount} vehicles absent from this sheet are pending closure as Scheduled</div>
@@ -3535,7 +3548,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
                   </div>
 
                   <div>
-                    <label className="text-xs font-bold text-slate-700 block mb-1">Select .xlsx File</label>
+                    <label className="text-xs font-bold text-slate-700 block mb-1">Select .xlsx File (first worksheet)</label>
                     <div
                       onClick={() => fileInputRef.current?.click()}
                       className="border-2 border-dashed border-slate-200 hover:border-[#ff353e]/40 rounded-2xl p-6 text-center cursor-pointer transition-colors bg-slate-50/50 hover:bg-red-50/20"
@@ -3615,7 +3628,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
                     ) : (
                       <>
                         <Check className="w-3.5 h-3.5" />
-                        <span>Yes, this is correct, proceed</span>
+                        <span>Confirm import</span>
                       </>
                     )}
                   </button>
@@ -3642,7 +3655,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
                     ) : (
                       <>
                         <Upload className="w-3.5 h-3.5" />
-                        <span>Import Callbacks</span>
+                        <span>Preview upload</span>
                       </>
                     )}
                   </button>

@@ -125,6 +125,7 @@ export interface UserAccount {
 }
 
 export interface CallbackSettings {
+  handover_days?: number;
   id: number;
   staff_count: number;
   callback_team_tag: string;
@@ -137,6 +138,7 @@ export interface CallbackSettings {
 }
 
 export interface CallbackImportSummary {
+  previewKey?: string; archived?: number; restored?: number; invalid?: number; duplicates?: number;
   requiresConfirmation?: boolean;
   wouldCloseCount?: number;
   wouldClosePercentage?: number;
@@ -160,6 +162,7 @@ export interface CallbackImportRow {
 }
 
 export interface CallbackImportPayload {
+  requirePreview?: boolean; previewKey?: string;
   file_name: string;
   imported_by: string;
   rows: CallbackImportRow[];

@@ -23,7 +23,7 @@ interface Preview {
   undo_requires_key?: boolean;
   delete_all_phrase: string;
   undo_phrase: string;
-  totals: { jobs: number; open: number; closed: number; logs: number; phones: number };
+  totals: { held: number; archived: number; jobs: number; open: number; closed: number; logs: number; phones: number };
   last_upload: LastUpload | null;
 }
 
@@ -222,6 +222,13 @@ export default function DataResetPanel({ section, onChanged }: Props) {
           <div className="text-[10px] font-bold text-slate-500 uppercase">History rows</div>
         </div>
       </div>
+
+      {preview.section === 'callbacks' && (
+        <p className="text-xs text-slate-600">
+          {preview.totals.jobs - preview.totals.held - preview.totals.archived} in the scheduling list / {preview.totals.held} held / {preview.totals.archived} archived.
+          The record total includes all three groups. Undo only applies to the last completed upload.
+        </p>
+      )}
 
       {mode === null && (
         <div className="space-y-2">

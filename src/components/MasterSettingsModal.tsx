@@ -384,6 +384,7 @@ export const MasterSettingsModal: React.FC<MasterSettingsModalProps> = ({
             staff_count: callbackSettings.staff_count,
             callback_team_tag: callbackSettings.callback_team_tag,
             max_attempts: callbackSettings.max_attempts,
+            handover_days: callbackSettings.handover_days,
             max_sms_attempts: callbackSettings.max_sms_attempts,
             disappearance_alert_fixed_count: callbackSettings.disappearance_alert_fixed_count,
             disappearance_alert_percentage: callbackSettings.disappearance_alert_percentage,
@@ -1115,6 +1116,9 @@ export const MasterSettingsModal: React.FC<MasterSettingsModalProps> = ({
                           <PhoneCall className="w-4 h-4" />
                         </div>
                         <div>
+                          <label className="block text-sm font-bold mb-3">Client handover age (days)
+                            <input type="number" min={1} max={3650} className="ml-2 w-24 rounded border p-2" value={callbackSettings.handover_days ?? 60} onChange={e=>setCallbackSettings({...callbackSettings,handover_days:Number(e.target.value)})}/>
+                          </label>
                           <h3 className="text-sm font-bold text-slate-900">Max Call Attempts Threshold</h3>
                           <p className="text-xs text-slate-500">
                             Threshold after which a visual prompt flag encourages the agent to close the record.

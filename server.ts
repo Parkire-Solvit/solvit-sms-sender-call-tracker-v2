@@ -1,3 +1,4 @@
+import { handoverReport, changeHandover } from "./callbackHandover";
 import express from "express";
 import { createServer as createViteServer } from "vite";
 import path from "path";
@@ -1406,6 +1407,15 @@ function computeActivitySummary(events: any[], totalAgents: number = 0) {
     }
   });
 
+  app.get("/api/callback-handover", requireAdmin, async (_req,res) => {
+    try { res.json(await handoverReport(db)); }
+    catch (err) { console.error(err); res.status(500).json({error:"Unable to load handover records."}); }
+  });
+  app.post("/api/callback-handover", requireAdmin, async (req,res) => {
+    try { res.json(await changeHandover(db,req.body,authContext(req)?.username || "Admin")); }
+    catch (err) { res.status(409).json({error:(err as Error).message}); }
+  });
+
   // POST /api/callback-jobs/import
   app.post("/api/callback-jobs/import", requireAdmin, async (req, res) => {
     try {
@@ -1417,7 +1427,7 @@ function computeActivitySummary(events: any[], totalAgents: number = 0) {
         file_name: file_name || "import.xlsx",
         imported_by: imported_by || "Admin",
         rows,
-        confirmed: !!confirmed,
+        confirmed: confirmed === true, requirePreview: true, previewKey: req.body.previewKey,
       });
       res.json(summary);
     } catch (err) {
