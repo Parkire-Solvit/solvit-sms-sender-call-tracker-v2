@@ -1,3 +1,5 @@
+import { callbackInRange } from '../../shared/callbackFilters';
+import type { PendingDateRange } from '../../shared/pendingPerformance';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Phone,
@@ -121,6 +123,7 @@ export interface CallSessionViewProps {
   onClose: () => void;
   onJobUpdated?: (updatedJob: CallbackJob) => void;
   initialPartner?: string;
+  dateRange?: PendingDateRange | null;
   availablePartners?: string[];
 }
 
@@ -131,6 +134,7 @@ export const CallSessionView: React.FC<CallSessionViewProps> = ({
   onClose,
   onJobUpdated,
   initialPartner = 'ALL',
+  dateRange = null,
   availablePartners = [],
 }) => {
   const [loading, setLoading] = useState<boolean>(true);
@@ -301,7 +305,7 @@ export const CallSessionView: React.FC<CallSessionViewProps> = ({
 
       // Ensure only this selected agent's open vehicles are queued
       const filteredForAgent = rawJobs.filter((j) => {
-        if (j.status !== 'AMBER') return false;
+        if (j.status !== 'AMBER' || !callbackInRange(j, dateRange)) return false;
         if (selectedAgent === '__unassigned__') {
           return !j.assigned_agent_name && !j.assigned_agent_id;
         }
@@ -345,7 +349,7 @@ export const CallSessionView: React.FC<CallSessionViewProps> = ({
 
   useEffect(() => {
     fetchCallingQueue(false);
-  }, [selectedAgent]);
+  }, [selectedAgent, dateRange]);
 
   // When partner filter changes, re-filter the amber jobs queue
   const handlePartnerChange = (newPartner: string) => {

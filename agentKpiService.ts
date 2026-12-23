@@ -1,3 +1,4 @@
+import { callbackInRange, callbackRangeLabel } from "./shared/callbackFilters";
 // V15 agentKpiService.ts
 // Loads the data for the per-agent completeness KPI and pace advisor, one report per section.
 import { DbAdapter } from "./db";
@@ -242,16 +243,16 @@ function callbackReferenceDate(initiated: unknown, created: unknown): string | n
   return isNaN(c) ? null : new Date(c).toISOString();
 }
 
-export async function getCallbackAgentKpis(db: DbAdapter, nowMs: number = Date.now()): Promise<AgentKpiReport> {
+export async function getCallbackAgentKpis(db: DbAdapter, nowMs: number = Date.now(), range: PendingDateRange | null = null): Promise<AgentKpiReport> {
   await closeMaturedCallbackJobs(db);
   const settings = await getCallbackSettings(db);
   const agents = (await getValidCallbackAgents(db, settings.callback_team_tag)).map((a) => ({ id: num(a.id), name: a.name }));
   const rows = await db.queryAll<any>(
-    `SELECT id, assigned_agent_id, client_phone, vehicle_reg, status, latest_outcome, closed_at, initiated_date, created_at
-     FROM callback_jobs
+    `SELECT id, assigned_agent_id, client_phone, vehicle_reg, status, latest_outcome, closed_at, initiated_date, created_at, first_imported_at
+     FROM ${range ? "queued_callback_jobs" : "callback_jobs"}
      WHERE held_at IS NULL AND (archived_at IS NULL OR status <> 'AMBER') AND status IN ('AMBER', 'GREEN', 'RED')`
   );
-  const jobs = rows.map((r) => ({ ...r, id: num(r.id), assigned_agent_id: r.assigned_agent_id === null || r.assigned_agent_id === undefined ? null : num(r.assigned_agent_id) }));
+  const jobs = rows.filter((r) => callbackInRange(r, range)).map((r) => ({ ...r, id: num(r.id), assigned_agent_id: r.assigned_agent_id === null || r.assigned_agent_id === undefined ? null : num(r.assigned_agent_id) }));
   const open = jobs.filter((j) => j.status === "AMBER");
   const activity = await computeCallbackJobsActivity(db, open);
 
@@ -271,18 +272,9 @@ export async function getCallbackAgentKpis(db: DbAdapter, nowMs: number = Date.n
 
   const report = await buildReport(db, "callbacks", nowMs, agents, records, { calls: settings.max_attempts, sms: settings.max_sms_attempts }, "Closed by upload", null);
 
-  // Agent conversion rate: callbacks an agent closed GREEN (scheduled) over all callbacks, with no date window,
-  // overall and per agent. Callbacks closed because an upload no longer contained them are not conversions.
-  const conversionRows = await db.queryAll<{ assigned_agent_id: unknown; status: string; latest_outcome: string | null; n: unknown }>(
-    `SELECT assigned_agent_id, status, latest_outcome, COUNT(*) AS n FROM callback_jobs WHERE held_at IS NULL AND (archived_at IS NULL OR status <> 'AMBER') AND status IN ('AMBER', 'GREEN', 'RED') GROUP BY assigned_agent_id, status, latest_outcome`
-  );
+  report.date_range = range ? callbackRangeLabel(range) : null;
   const { overall, byAgent } = computeConversion(
-    conversionRows.map((r) => ({
-      assigned_agent_id: r.assigned_agent_id === null || r.assigned_agent_id === undefined ? null : num(r.assigned_agent_id),
-      status: String(r.status),
-      latest_outcome: r.latest_outcome ?? null,
-      n: num(r.n),
-    })),
+    jobs.map((j) => ({ assigned_agent_id: j.assigned_agent_id, status: j.status, latest_outcome: j.latest_outcome ?? null, n: 1 })),
     agents.map((a) => a.id),
     CALLBACK_UPLOAD_CLOSE_OUTCOMES
   );

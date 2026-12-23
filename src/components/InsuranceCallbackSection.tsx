@@ -1,3 +1,5 @@
+import { callbackInRange, callbackRangeLabel, matchesCallbackStatus } from '../../shared/callbackFilters';
+import { DEFAULT_DATE_BASIS, DATE_BASIS_LABELS, PENDING_DATE_BASES, type PendingDateBasis, dateRangeToParams, parseDateRangeParams } from '../../shared/pendingPerformance';
 import { registrationDetails, registrationList, registrationNeedsReview } from "../lib/schedulingRegistrations";
 import { CallbackHandover } from "./CallbackHandover";
 import React, { useState, useEffect, useMemo, useRef } from 'react';
@@ -154,7 +156,20 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
   signedInAgentName = null,
 }) => {
   // Data state
-  const [jobs, setJobs] = useState<CallbackJob[]>([]);
+  const [allJobs, setJobs] = useState<CallbackJob[]>([]);
+  const [dateBasis, setDateBasis] = useState<PendingDateBasis>(DEFAULT_DATE_BASIS);
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
+  const activeRange = useMemo(
+    () => parseDateRangeParams({ date_from: dateFrom, date_to: dateTo, date_basis: dateBasis }),
+    [dateFrom, dateTo, dateBasis]
+  );
+  const dateParams = useMemo(() => dateRangeToParams(activeRange), [activeRange]);
+  const jobs = useMemo(() => allJobs.filter(j => callbackInRange(j, activeRange)), [allJobs, activeRange]);
+  const jobsWithoutRangeDate = activeRange ? allJobs.filter(j =>
+    !(dateBasis === 'CLOSED' ? j.closed_at : dateBasis === 'SCHEDULE' ? j.initiated_date : j.first_imported_at)
+  ).length : 0;
+  const dateLabels = { ...DATE_BASIS_LABELS, SCHEDULE: 'Initiated date' };
   const [settings, setSettings] = useState<CallbackSettings | null>(null);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -329,74 +344,11 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
   const [copiedPhone, setCopiedPhone] = useState<string | null>(null);
 
   // Overview Tiles Drilldown Modal State
-  type OverviewDrilldownType = 'TOTAL' | 'AMBER' | 'GREEN' | 'RED' | 'MAX_ATTEMPTS';
+  type OverviewDrilldownType = 'TOTAL' | 'OVERDUE' | 'UPLOAD' | 'SCHEDULED' | 'AMBER' | 'GREEN' | 'RED' | 'MAX_ATTEMPTS';
   const [drilldownModalType, setDrilldownModalType] = useState<OverviewDrilldownType | null>(null);
   const [drilldownJobs, setDrilldownJobs] = useState<CallbackJob[]>([]);
-  const [loadingDrilldown, setLoadingDrilldown] = useState(false);
   const [drilldownSearchTerm, setDrilldownSearchTerm] = useState('');
 
-  const openDrilldown = async (type: OverviewDrilldownType) => {
-    setDrilldownModalType(type);
-    setDrilldownSearchTerm('');
-    setLoadingDrilldown(true);
-
-    try {
-      const params = new URLSearchParams();
-      if (type === 'AMBER') params.append('status', 'AMBER');
-      else if (type === 'GREEN') params.append('status', 'GREEN');
-      else if (type === 'RED' || type === 'MAX_ATTEMPTS') params.append('status', 'RED');
-
-      if (selectedAgent !== 'ALL' && selectedAgent !== '__unassigned__') {
-        params.append('assigned_agent_id', selectedAgent);
-      }
-
-      const res = await fetch(`/api/callback-jobs${params.toString() ? `?${params.toString()}` : ''}`);
-      if (res.ok) {
-        let list: CallbackJob[] = await res.json();
-
-        // Scope to selected agent if unassigned or name match needed
-        if (selectedAgent === '__unassigned__') {
-          list = list.filter((j) => !j.assigned_agent_name && !j.assigned_agent_id);
-        } else if (selectedAgent !== 'ALL') {
-          const target = selectedAgent.trim().toLowerCase();
-          list = list.filter((j) => {
-            const agentName = j.assigned_agent_name ? j.assigned_agent_name.trim().toLowerCase() : '';
-            return agentName === target || String(j.assigned_agent_id) === selectedAgent;
-          });
-        }
-
-        // For MAX_ATTEMPTS: filter to latest_outcome === 'MAX_ATTEMPTS_REACHED'
-        if (type === 'MAX_ATTEMPTS') {
-          list = list.filter((j) => j.latest_outcome === 'MAX_ATTEMPTS_REACHED');
-        }
-
-        setDrilldownJobs(list);
-      } else {
-        throw new Error('Failed to fetch callback jobs for drilldown');
-      }
-    } catch (err) {
-      console.warn('Drilldown fetch error, falling back to local jobs cache:', err);
-      let list = [...jobs];
-      if (selectedAgent === '__unassigned__') {
-        list = list.filter((j) => !j.assigned_agent_name && !j.assigned_agent_id);
-      } else if (selectedAgent !== 'ALL') {
-        const target = selectedAgent.trim().toLowerCase();
-        list = list.filter((j) => {
-          const agentName = j.assigned_agent_name ? j.assigned_agent_name.trim().toLowerCase() : '';
-          return agentName === target || String(j.assigned_agent_id) === selectedAgent;
-        });
-      }
-
-      if (type === 'AMBER') list = list.filter((j) => j.status === 'AMBER');
-      else if (type === 'GREEN') list = list.filter((j) => j.status === 'GREEN');
-      else if (type === 'RED') list = list.filter((j) => j.status === 'RED');
-      else if (type === 'MAX_ATTEMPTS') list = list.filter((j) => j.latest_outcome === 'MAX_ATTEMPTS_REACHED');
-
-      setDrilldownJobs(list);
-    } finally {
-      setLoadingDrilldown(false);
-    }
-  };
 
   const filteredDrilldownJobs = useMemo(() => {
     if (!drilldownSearchTerm.trim()) return drilldownJobs;
@@ -423,19 +375,17 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
     if (drilldownModalType === 'MAX_ATTEMPTS') {
       try {
         const params = new URLSearchParams();
-        if (selectedAgent !== 'ALL') params.set('assigned_agent_name', selectedAgent);
+        if (selectedAgent !== 'ALL' && selectedAgent !== '__unassigned__') params.set('assigned_agent_name', selectedAgent);
         const res = await fetch(`/api/callback-jobs/max-attempts-report?${params.toString()}`);
         if (!res.ok) throw new Error('Failed to fetch max attempts chronology');
         const groups: MaxAttemptsReportGroup[] = await res.json();
 
-        // Build set of currently filtered vehicles in drilldown if user searched/filtered in modal
-        const filteredRegs = new Set(filteredDrilldownJobs.map((j) => (j.vehicle_reg_raw || j.vehicle_reg).toUpperCase()));
-
+        const filteredIds = new Set(filteredDrilldownJobs.map(j => Number(j.id)));
         const rows: any[] = [];
         for (const group of groups) {
           for (const rec of group.records) {
             // Respect the active drilldown filtering (search box and selected agent)
-            if (filteredRegs.size > 0 && !filteredRegs.has(rec.vehicle_reg_raw.toUpperCase())) {
+            if (!filteredIds.has(Number(rec.id))) {
               continue;
             }
 
@@ -504,7 +454,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
         for (const group of groups) {
           for (const record of group.records) {
             // Respect the active drilldown filtering
-            if (filteredRegs.size > 0 && !filteredRegs.has(record.vehicle_reg_raw.toUpperCase())) {
+            if (!filteredIds.has(Number(record.id))) {
               continue;
             }
 
@@ -820,7 +770,9 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
       const res = await fetch('/api/callback-jobs/max-attempts-report');
       if (!res.ok) throw new Error('Failed to load max-attempts report.');
       const data: MaxAttemptsReportGroup[] = await res.json();
-      setReportData(data);
+      setReportData(data.map(group => ({
+        ...group, records: group.records.filter(rec => maxAttemptIds.has(Number(rec.id))),
+      })).filter(group => group.records.length > 0));
     } catch (err) {
       setReportError((err as Error).message);
     } finally {
@@ -1493,11 +1445,11 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
   // Distinct channel partners for filter
   const channelPartners = useMemo(() => {
     const set = new Set<string>();
-    jobs.forEach((j) => {
+    allJobs.forEach((j) => {
       if (j.channel_partner) set.add(j.channel_partner);
     });
     return Array.from(set).sort();
-  }, [jobs]);
+  }, [allJobs]);
 
   // Callback agents: auto-generated strictly from agents having the "Callback Team" tag
   const callbackAgents = useMemo(() => {
@@ -1554,23 +1506,15 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
     return jobs.filter((j) => j.status === 'AMBER').length;
   }, [jobs]);
 
-  // Total max attempts reached records
-  const totalMaxAttemptsCount = useMemo(() => {
-    return jobs.filter((j) => {
-      const callsLimit = j.max_attempts || settings?.max_attempts || 4;
-      const smsLimit = j.max_sms_attempts || settings?.max_sms_attempts || 4;
-      return (
-        j.latest_outcome === 'MAX_ATTEMPTS_REACHED' ||
-        (j.status === 'RED' && (j.attempt_count || 0) >= callsLimit && (j.sms_count || 0) >= smsLimit)
-      );
-    }).length;
-  }, [jobs, settings]);
+  const maxAttemptIds = useMemo(() => new Set(jobs
+    .filter(j => j.latest_outcome === 'MAX_ATTEMPTS_REACHED')
+    .map(j => Number(j.id))), [jobs]);
+  const totalMaxAttemptsCount = maxAttemptIds.size;
 
   // Filtered jobs
-  const filteredJobs = useMemo(() => {
+  const scopedJobs = useMemo(() => {
     return jobs.filter((job) => {
       if (selectedPartner !== 'ALL' && job.channel_partner !== selectedPartner) return false;
-      if (selectedStatus !== 'ALL' && job.status !== selectedStatus) return false;
 
       if (selectedAgent !== 'ALL') {
         const target = selectedAgent.trim().toLowerCase();
@@ -1598,7 +1542,27 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
       }
       return true;
     });
-  }, [jobs, selectedPartner, selectedStatus, selectedAgent, searchTerm]);
+  }, [jobs, selectedPartner, selectedAgent, searchTerm]);
+
+  const overview = useMemo(() => {
+    const now = Date.now();
+    const rows = (status: string) => scopedJobs.filter(job => matchesCallbackStatus(job, status, now));
+    return [
+      { status: 'ALL', label: 'Total vehicles', color: 'text-slate-700', rows: scopedJobs },
+      { status: 'AMBER', label: 'Open (amber)', color: 'text-amber-700', rows: rows('AMBER') },
+      { status: 'OVERDUE', label: 'Overdue (>3d)', color: 'text-rose-600', rows: rows('OVERDUE') },
+      { status: 'SCHEDULED', label: 'Closed scheduled', color: 'text-emerald-700', rows: rows('SCHEDULED') },
+      { status: 'UPLOAD', label: 'Closed by upload', color: 'text-sky-700', rows: rows('UPLOAD') },
+      { status: 'RED', label: 'Closed unsuccessful', color: 'text-slate-600', rows: rows('RED') },
+      { status: 'MAX_ATTEMPTS', label: 'Max attempts hit', color: 'text-red-600', rows: rows('MAX_ATTEMPTS') },
+    ] as const;
+  }, [scopedJobs]);
+  const selectedTile = overview.find(tile => tile.status === selectedStatus) ?? overview[0];
+  const filteredJobs = selectedTile.rows;
+  useEffect(() => {
+    setSelectedUnassignedJobIds(new Set());
+    setCollapsedPartners({});
+  }, [selectedStatus, selectedAgent, selectedPartner, searchTerm, activeRange]);
 
   const visibleUnassignedJobs = useMemo(() => {
     return filteredJobs.filter((j) => !j.assigned_agent_id && !j.assigned_agent_name);
@@ -1633,62 +1597,13 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
     return partnerMap;
   }, [filteredJobs]);
 
-  // Aggregate stats
-  const stats = useMemo(() => {
-    let amber = 0;
-    let green = 0;
-    let red = 0;
-    let needsAction = 0;
-    let agentConverted = 0;
-    const maxAtt = settings?.max_attempts || 4;
-
-    const sourceJobs =
-      selectedAgent !== 'ALL'
-        ? jobs.filter((job) => {
-            const target = selectedAgent.trim().toLowerCase();
-            const jobAgentName = job.assigned_agent_name ? job.assigned_agent_name.trim().toLowerCase() : '';
-            if (target === '__unassigned__') {
-              return !job.assigned_agent_name && !job.assigned_agent_id;
-            }
-            return (
-              jobAgentName === target ||
-              (job.assigned_agent_id !== null && String(job.assigned_agent_id) === selectedAgent)
-            );
-          })
-        : jobs;
-
-    sourceJobs.forEach((j) => {
-      if (j.status === 'AMBER') {
-        amber++;
-      } else if (j.status === 'GREEN') {
-        green++;
-        // Closed by an upload (absent from the latest export) is not an agent conversion.
-        if (j.latest_outcome !== 'ABSENT_FROM_LATEST_EXPORT') agentConverted++;
-      } else if (j.status === 'RED') {
-        red++;
-      }
-      if (j.latest_outcome === 'MAX_ATTEMPTS_REACHED') {
-        needsAction++;
-      }
-    });
-
-    // Agent conversion rate: callbacks an agent closed green (scheduled), closed by upload excluded.
-    // Closure rate: every closed callback (green, including closed by upload, and red). Both out of every callback in scope.
-    const rate = (n: number) => (sourceJobs.length === 0 ? null : Math.round((n / sourceJobs.length) * 1000) / 10);
-    const closed = green + red;
-
-    return {
-      total: sourceJobs.length,
-      amber,
-      green,
-      red,
-      needsAction,
-      agentConverted,
-      closed,
-      conversionRate: rate(agentConverted),
-      closureRate: rate(closed),
-    };
-  }, [jobs, selectedAgent, settings]);
+  const total = scopedJobs.length;
+  const agentConverted = overview.find(tile => tile.status === 'SCHEDULED')!.rows.length;
+  const amber = overview.find(tile => tile.status === 'AMBER')!.rows.length;
+  const closed = total - amber;
+  const rate = (n: number) => total ? Math.round(n / total * 1000) / 10 : null;
+  const stats = { total, amber, agentConverted, closed,
+    conversionRate: rate(agentConverted), closureRate: rate(closed) };
 
   const togglePartnerCollapse = (partner: string) => {
     setCollapsedPartners((prev) => ({
@@ -1937,6 +1852,67 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
           </div>
         )}
 
+      <div className="mt-5 bg-white border border-slate-200/80 rounded-2xl p-3 shadow-xs" id="scheduling-date-range-bar">
+        <div className="flex flex-col md:flex-row md:items-center gap-2">
+          <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">Date range:</span>
+          <select
+            id="scheduling-date-basis"
+            value={dateBasis}
+            onChange={(e) => { setIsCallSessionActive(false); setDateBasis(e.target.value as PendingDateBasis); }}
+            className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#ff353e]/20"
+            title="Which date of a job the range is applied to"
+          >
+            {PENDING_DATE_BASES.map((b) => (
+              <option key={b} value={b}>
+                {dateLabels[b]}
+              </option>
+            ))}
+          </select>
+          <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+            From
+            <input
+              id="scheduling-date-from"
+              type="date"
+              value={dateFrom}
+              onChange={(e) => { setIsCallSessionActive(false); setDateFrom(e.target.value); }}
+              className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700"
+            />
+          </label>
+          <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+            To
+            <input
+              id="scheduling-date-to"
+              type="date"
+              value={dateTo}
+              onChange={(e) => { setIsCallSessionActive(false); setDateTo(e.target.value); }}
+              className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700"
+            />
+          </label>
+          {activeRange && (
+            <button
+              id="scheduling-date-clear"
+              type="button"
+              onClick={() => {
+                setIsCallSessionActive(false);
+                setDateFrom('');
+                setDateTo('');
+              }}
+              className="text-xs font-bold text-[#ff353e] hover:text-[#d9222b] flex items-center gap-1 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Clear dates</span>
+            </button>
+          )}
+          <span className="text-[11px] text-slate-500 md:ml-auto">{activeRange ? callbackRangeLabel(activeRange) : 'All dates (no range applied)'}</span>
+        </div>
+        {activeRange && jobsWithoutRangeDate > 0 && (
+          <p className="text-[11px] text-amber-800 mt-2">
+            {jobsWithoutRangeDate} job{jobsWithoutRangeDate === 1 ? ' has' : 's have'} no{' '}
+            {dateBasis === 'CLOSED' ? 'closed date (still open)' : dateLabels[dateBasis].toLowerCase()} and{' '}
+            {jobsWithoutRangeDate === 1 ? 'is' : 'are'} not included in this range.
+          </p>
+        )}
+      </div>
         {/* Callback Agent Filter Bar */}
         <div className="mt-5 pt-4 border-t border-slate-100">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2.5">
@@ -2074,91 +2050,26 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
               </div>
             )}
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
-            <div
-              id="tile-overview-total"
-              onClick={() => openDrilldown('TOTAL')}
-              role="button"
-              tabIndex={0}
-              title="Click to view and export all queued vehicles"
-              className="group bg-slate-50/80 hover:bg-slate-100/90 rounded-xl p-3 border border-slate-200/80 hover:border-slate-300 hover:shadow-md transition-all duration-200 cursor-pointer"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-                  {selectedAgent !== 'ALL' ? `${selectedAgent}'s Jobs` : 'Total Jobs'}
-                </span>
-                <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:translate-x-0.5 transition-transform" />
-              </div>
-              <span className="text-2xl font-black text-slate-900 mt-0.5 block">{stats.total}</span>
-            </div>
-
-            <div
-              id="tile-overview-amber"
-              onClick={() => openDrilldown('AMBER')}
-              role="button"
-              tabIndex={0}
-              title="Click to view and export open amber callback vehicles"
-              className="group bg-amber-50/70 hover:bg-amber-100/80 rounded-xl p-3 border border-amber-200/80 hover:border-amber-300 hover:shadow-md transition-all duration-200 cursor-pointer"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-amber-700 uppercase tracking-wider block">Open / Amber</span>
-                <ChevronRight className="w-3.5 h-3.5 text-amber-500 group-hover:translate-x-0.5 transition-transform" />
-              </div>
-              <span className="text-2xl font-black text-amber-700 mt-0.5 block">{stats.amber}</span>
-            </div>
-
-            <div
-              id="tile-overview-green"
-              onClick={() => openDrilldown('GREEN')}
-              role="button"
-              tabIndex={0}
-              title="Click to view and export completed green callback vehicles"
-              className="group bg-emerald-50/70 hover:bg-emerald-100/80 rounded-xl p-3 border border-emerald-200/80 hover:border-emerald-300 hover:shadow-md transition-all duration-200 cursor-pointer"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider block">Closed / Green</span>
-                <ChevronRight className="w-3.5 h-3.5 text-emerald-500 group-hover:translate-x-0.5 transition-transform" />
-              </div>
-              <span className="text-2xl font-black text-emerald-700 mt-0.5 block">{stats.green}</span>
-            </div>
-
-            <div
-              id="tile-overview-red"
-              onClick={() => openDrilldown('RED')}
-              role="button"
-              tabIndex={0}
-              title="Click to view and export closed red callback vehicles"
-              className="group bg-rose-50/70 hover:bg-rose-100/80 rounded-xl p-3 border border-rose-200/80 hover:border-rose-300 hover:shadow-md transition-all duration-200 cursor-pointer"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-rose-700 uppercase tracking-wider block">Closed / Red</span>
-                <ChevronRight className="w-3.5 h-3.5 text-rose-500 group-hover:translate-x-0.5 transition-transform" />
-              </div>
-              <span className="text-2xl font-black text-rose-700 mt-0.5 block">{stats.red}</span>
-            </div>
-
-            <div
-              id="tile-overview-max-attempts"
-              onClick={() => openDrilldown('MAX_ATTEMPTS')}
-              role="button"
-              tabIndex={0}
-              title="Click to view and export vehicles that hit maximum call attempts"
-              className="group col-span-2 sm:col-span-4 lg:col-span-1 bg-red-50/60 hover:bg-red-100/70 rounded-xl p-3 border border-red-200/80 hover:border-red-300 hover:shadow-md transition-all duration-200 cursor-pointer"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-red-700 uppercase tracking-wider block flex items-center gap-1">
-                  <OctagonAlert className="w-3.5 h-3.5 text-red-600" />
-                  <span>Max Attempts Hit</span>
-                </span>
-                <ChevronRight className="w-3.5 h-3.5 text-red-500 group-hover:translate-x-0.5 transition-transform" />
-              </div>
-              <span className="text-2xl font-black text-red-700 mt-0.5 block">{stats.needsAction}</span>
-            </div>
-
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-3">
+            {overview.map(tile => (
+              <button
+                key={tile.status}
+                type="button"
+                id={'tile-overview-' + (tile.status === 'ALL' ? 'total' : tile.status.toLowerCase().replace('_', '-'))}
+                aria-pressed={tile.status === selectedStatus}
+                onClick={() => { setSelectedStatus(tile.status); setIsCallSessionActive(false); }}
+                className={'flex flex-col items-start text-left rounded-2xl border p-3 min-w-0 cursor-pointer transition-colors ' +
+                  (tile.status === selectedStatus ? 'bg-slate-900 border-slate-900 text-white shadow-sm' :
+                    'bg-white border-slate-200 hover:bg-slate-50 ' + tile.color)}
+              >
+                <span className="text-[11px] font-bold uppercase tracking-wide break-words max-w-full">{tile.label}</span>
+                <span className="text-2xl font-black mt-1">{tile.rows.length}</span>
+              </button>
+            ))}
             <div
               id="tile-overview-conversion-rate"
               title={`Callbacks an agent closed green (${stats.agentConverted}) out of all callbacks in scope (${stats.total}). Callbacks closed by upload are not counted.`}
-              className="col-span-1 sm:col-span-2 lg:col-span-1 bg-emerald-50 rounded-xl p-3 border border-emerald-200/80 text-emerald-800"
+              className="col-span-1 min-w-0 break-words bg-emerald-50 rounded-xl p-3 border border-emerald-200/80 text-emerald-800"
             >
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold uppercase tracking-wider block">Agent Conversion Rate</span>
@@ -2173,7 +2084,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
             <div
               id="tile-overview-closure-rate"
               title={`Every closed callback (${stats.closed}), including closed by upload, out of all callbacks in scope (${stats.total})`}
-              className="col-span-1 sm:col-span-2 lg:col-span-1 bg-sky-50 rounded-xl p-3 border border-sky-200/80 text-sky-800"
+              className="col-span-1 min-w-0 break-words bg-sky-50 rounded-xl p-3 border border-sky-200/80 text-sky-800"
             >
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold uppercase tracking-wider block">Closure Rate</span>
@@ -2185,14 +2096,22 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
               <span className="text-[10px] font-semibold opacity-70 block">{stats.closed} of {stats.total} closed</span>
             </div>
           </div>
+          <p className="mt-2 text-xs text-slate-600" aria-live="polite">
+            Showing {filteredJobs.length} of {total} vehicles &middot; {selectedTile.label}
+            {selectedPartner !== 'ALL' && <span> &middot; {selectedPartner}</span>}
+            {searchTerm.trim() && <span> &middot; Search: {searchTerm}</span>}
+          </p>
         </div>
       </div>
 
-      <AgentKpiPanel
-        section="callbacks"
-        focusAgentName={selectedAgent !== 'ALL' && selectedAgent !== '__unassigned__' ? selectedAgent : null}
-        refreshToken={kpiRefreshToken}
-      />
+      <div key={JSON.stringify(dateParams)}>
+        <AgentKpiPanel
+          section="callbacks"
+          dateParams={dateParams}
+          focusAgentName={selectedAgent !== 'ALL' && selectedAgent !== '__unassigned__' ? selectedAgent : null}
+          refreshToken={kpiRefreshToken}
+        />
+      </div>
 
       {/* Upload Success Banner */}
       {uploadSummary && (
@@ -2223,6 +2142,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
       {/* Either Focused Call Session View OR standard Search & Partner Filtered List */}
       {isCallSessionActive ? (
         <CallSessionView
+          dateRange={activeRange}
           selectedAgent={selectedAgent}
           settings={settings}
           callbackAgents={callbackAgents}
@@ -2288,12 +2208,17 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
               onChange={(e) => setSelectedStatus(e.target.value)}
               className="bg-transparent text-xs font-semibold text-slate-700 outline-none cursor-pointer"
             >
-              <option value="ALL">All Statuses</option>
-              <option value="AMBER">Open / Amber</option>
-              <option value="GREEN">Closed / Green</option>
-              <option value="RED">Closed / Red</option>
+              {overview.map(tile => <option key={tile.status} value={tile.status}>{tile.label} ({tile.rows.length})</option>)}
             </select>
           </div>
+          <button type="button" disabled={!filteredJobs.length} className="text-xs font-bold text-slate-700 disabled:opacity-40"
+            onClick={() => {
+              setDrilldownJobs(filteredJobs);
+              setDrilldownSearchTerm('');
+              setDrilldownModalType(selectedTile.status === 'ALL' ? 'TOTAL' : selectedTile.status);
+            }}>
+            View &amp; export ({filteredJobs.length})
+          </button>
         </div>
       </div>
 
@@ -2314,7 +2239,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
             Retry Loading
           </button>
         </div>
-      ) : jobs.length === 0 ? (
+      ) : allJobs.length === 0 ? (
         <div className="bg-white rounded-3xl p-16 border border-slate-200/80 text-center space-y-4">
           <div className="w-16 h-16 rounded-3xl bg-red-50 text-[#ff353e] mx-auto flex items-center justify-center">
             <FileSpreadsheet className="w-8 h-8" />
@@ -2345,6 +2270,8 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
               setSearchTerm('');
               setSelectedPartner('ALL');
               setSelectedStatus('ALL');
+              setDateFrom('');
+              setDateTo('');
               setSelectedAgent('ALL');
             }}
             className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-bold text-slate-700 transition-colors mt-2"
@@ -3967,12 +3894,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
                 <div>
                   <div className="flex items-center gap-2">
                     <h3 className="text-base sm:text-lg font-black text-slate-900 leading-tight">
-                      {drilldownModalType === 'TOTAL' &&
-                        (selectedAgent !== 'ALL' ? `${selectedAgent}'s Vehicles` : 'Total Vehicles')}
-                      {drilldownModalType === 'AMBER' && 'Open / Amber Vehicles'}
-                      {drilldownModalType === 'GREEN' && 'Closed / Green Vehicles'}
-                      {drilldownModalType === 'RED' && 'Closed / Red Vehicles'}
-                      {drilldownModalType === 'MAX_ATTEMPTS' && 'Max Attempts Hit Vehicles'}
+                      {selectedTile.label}
                     </h3>
                     <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-mono">
                       {filteredDrilldownJobs.length} {filteredDrilldownJobs.length === 1 ? 'record' : 'records'}
@@ -4034,12 +3956,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
 
             {/* Records List Table */}
             <div className="flex-1 overflow-y-auto min-h-0 p-3 sm:p-5">
-              {loadingDrilldown ? (
-                <div className="py-16 text-center space-y-3">
-                  <RefreshCw className="w-6 h-6 text-[#ff353e] animate-spin mx-auto" />
-                  <p className="text-xs font-bold text-slate-500">Loading records...</p>
-                </div>
-              ) : filteredDrilldownJobs.length === 0 ? (
+              {filteredDrilldownJobs.length === 0 ? (
                 <div className="py-16 text-center space-y-2">
                   <p className="text-sm font-bold text-slate-700">No records found</p>
                   <p className="text-xs text-slate-400">There are no records matching this overview category.</p>

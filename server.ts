@@ -2059,9 +2059,10 @@ function computeActivitySummary(events: any[], totalAgents: number = 0) {
     }
   });
 
-  app.get("/api/agent-kpi/callbacks", requireSection('callbacks'), async (_req, res) => {
+  app.get("/api/agent-kpi/callbacks", requireSection('callbacks'), async (req, res) => {
     try {
-      res.json(await refreshCache.get('kpi-callbacks', () => getCallbackAgentKpis(db)));
+      const range = parseDateRangeParams(req.query as Record<string, unknown>);
+      res.json(await refreshCache.get('kpi-callbacks:' + JSON.stringify(range), () => getCallbackAgentKpis(db, Date.now(), range)));
     } catch (err) {
       sendError(res, err, "Error building the callbacks agent KPI");
     }

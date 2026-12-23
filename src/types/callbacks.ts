@@ -82,6 +82,7 @@ export interface MaxAttemptsReportAttempt {
 }
 
 export interface MaxAttemptsReportRecord {
+  id: number;
   vehicle_reg_raw: string;
   client_name: string | null;
   client_phone_raw: string;

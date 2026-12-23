@@ -84,7 +84,7 @@ export default function AgentKpiPanel({ section, focusAgentId = null, focusAgent
   const isPending = section === 'pending_submissions';
   const query = new URLSearchParams();
   if (isPending && jobType) query.set('job_type', jobType);
-  if (isPending && dateParams) for (const [k, v] of Object.entries(dateParams)) query.set(k, v);
+  if (dateParams) for (const [k, v] of Object.entries(dateParams)) query.set(k, v);
   const queryText = query.toString();
   const path = queryText ? `${basePath}?${queryText}` : basePath;
   const title = isPending

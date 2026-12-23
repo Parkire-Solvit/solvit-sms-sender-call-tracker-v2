@@ -1816,6 +1816,7 @@ export async function getMaxAttemptsReport(db: DbAdapter): Promise<MaxAttemptsRe
     chronology.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 
     const record: MaxAttemptsReportRecord = {
+      id: Number(job.id),
       vehicle_reg_raw: job.vehicle_reg_raw,
       client_name: job.client_name,
       client_phone_raw: job.client_phone_raw,
