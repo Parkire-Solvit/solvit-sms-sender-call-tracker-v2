@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {registrationList,vehicleReportRows} from "../src/lib/schedulingRegistrations";
+import {registrationList,vehicleReportRows,registrationNeedsReview} from "../src/lib/schedulingRegistrations";
 
 test("recognises only complete vehicle lists and keeps non-plate identifiers intact",()=>{
   assert.deepEqual(registrationList("KAA 123AKAB 654 B and KAA123A"),["KAA123A","KAB654B"]);
@@ -15,4 +15,9 @@ test("ten plates stay linked to a single callback with no double counting",()=>{
   assert.equal(rows.length,10);
   assert.equal(rows.filter(r=>r.first).length,1);
   assert.ok(rows.every(r=>r.job.id===5 && r.groupSize===10));
+});
+
+test("flags non-numeric placeholders without altering genuine chassis identifiers",()=>{
+  assert.equal(registrationNeedsReview("Pending"),true);
+  assert.equal(registrationNeedsReview("ABC123-4567890"),false);
 });

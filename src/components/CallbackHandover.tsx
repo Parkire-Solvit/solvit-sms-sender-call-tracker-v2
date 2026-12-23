@@ -1,4 +1,4 @@
-import { registrationDetails, vehicleReportRows } from "../lib/schedulingRegistrations";
+import { registrationDetails, registrationNeedsReview, vehicleReportRows } from "../lib/schedulingRegistrations";
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as XLSX from 'xlsx';
@@ -43,6 +43,7 @@ export function CallbackHandover({refresh}:{refresh:()=>void}) {
     Total:cohort
   };
   const list=views[mode]||[];
+  const flagged=list.filter(r=>registrationNeedsReview(r.vehicle_reg_raw)).length;
   const key=JSON.stringify([month,partner,list.map(r=>[r.id,r.updated_at])]);
   const canExport=!!partner&&partner!=='Unassigned Partner'&&list.length>0&&mode==='Eligible';
   async function load(){
@@ -59,7 +60,7 @@ export function CallbackHandover({refresh}:{refresh:()=>void}) {
     if(!canExport)return;
     const workbook=XLSX.utils.book_new();
     const sheet=XLSX.utils.json_to_sheet(vehicleReportRows(list).map(({job:r,registration,first,groupSize})=>({
-      Partner:partner, Registration:registration, 'Callback ID':String(r.id), 'Vehicles on callback':groupSize, Customer:r.client_name, Contact:r.client_phone_raw,
+      Partner:partner, Registration:registrationNeedsReview(registration)?'Verify registration':registration, 'Callback ID':String(r.id), 'Vehicles on callback':groupSize, Customer:r.client_name, Contact:r.client_phone_raw,
       Initiated:r.started,'Days since initiation':r.age,Reason:reason(r),Calls:first?r.attempt_count:null,SMS:first?r.sms_count:null,
       'Last attempt (EAT)':date([r.last_attempt_at,r.last_sms_at].filter(Boolean).sort().pop()||''),Outcome:r.latest_outcome,Remarks:r.remarks||r.brian_reason, 'Activity scope':groupSize>1?'Shared callback. Counts shown on first registration only.':'Single registration'
     })));
@@ -98,6 +99,7 @@ export function CallbackHandover({refresh}:{refresh:()=>void}) {
         </div>
         <div className="my-4 flex flex-wrap gap-2">{Object.entries(views).map(([title,items])=>
           <button key={title} className={mode===title?'rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white':button} onClick={()=>setMode(title)}>{title} · {items.length}</button>)}</div>
+        {flagged>0&&<p className="my-2 text-amber-800">{flagged} identifiers have no digits. The export labels these as Verify registration. Check them before sharing.</p>}
         {mode==='Eligible'&&<div className="flex flex-wrap items-center gap-3">
           <button disabled={!canExport||busy} className={button} onClick={download}>Export client Excel ({vehicleReportRows(list).length} rows)</button>
           <button disabled={busy||!canExport||exported!==key} className="rounded-lg bg-rose-600 p-2 text-xs font-bold text-white disabled:opacity-40" onClick={()=>change(list,'archive')}>Mark as shared & archive</button>

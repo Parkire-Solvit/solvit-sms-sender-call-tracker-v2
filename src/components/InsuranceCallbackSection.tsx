@@ -1,4 +1,4 @@
-import { registrationDetails, registrationList } from "../lib/schedulingRegistrations";
+import { registrationDetails, registrationList, registrationNeedsReview } from "../lib/schedulingRegistrations";
 import { CallbackHandover } from "./CallbackHandover";
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import AgentKpiPanel from './AgentKpiPanel';
@@ -3528,6 +3528,13 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
                     <div className="bg-white/80 p-3 rounded-xl border border-rose-200/70 text-xs text-slate-700 space-y-1">
                       <div className="font-bold text-slate-900">{pendingConfirmation.summary.row_count_total} rows reviewed. No changes saved.</div>
                       <div>{pendingConfirmation.mappedRows.filter(r=>registrationList(r.vehicle_reg).length>1).length} grouped rows. Each group keeps one callback history.</div>
+                      {pendingConfirmation.mappedRows.some(row=>registrationNeedsReview(row.vehicle_reg))&&
+                        <div className="rounded-lg border border-amber-300 bg-amber-50 p-2">
+                          <strong>Check registrations without digits</strong>
+                          <p>These may be placeholders. Check the original records before changing an identifier. A different identifier could create another job.</p>
+                          <ul className="max-h-28 overflow-auto">{pendingConfirmation.mappedRows.filter(row=>registrationNeedsReview(row.vehicle_reg)).map(row=>
+                            <li className="break-words" key={row.sheetRow}>Excel row {row.sheetRow} - {row.vehicle_reg}</li>)}</ul>
+                        </div>}
                       {pendingConfirmation.summary.rejected?.map(({index,problem})=>{
                         const row = pendingConfirmation.mappedRows[index];
                         return <label key={index} className="block rounded-lg border border-amber-300 bg-amber-50 p-2">

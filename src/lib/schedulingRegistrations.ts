@@ -20,3 +20,8 @@ export function vehicleReportRows<T extends {id:string|number; vehicle_reg_raw:s
     return plates.map((registration,index)=>({job, registration, first:index===0, groupSize:plates.length}));
   });
 }
+
+/** Keep unusual identifiers for matching, but ask staff to check them before relying on them. */
+export function registrationNeedsReview(value:string) {
+  return !!value.trim() && !/[0-9]/.test(value);
+}
