@@ -487,6 +487,7 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
 
   let newRecordsCount = 0;
   let archived = 0, restored = 0, invalid = 0, duplicates = 0;
+  const rejected: NonNullable<CallbackImportSummary["rejected"]> = [];
   const seen = new Set<string>();
   const prior = await db.queryOne<{id:string}>("SELECT max(id) AS id FROM callback_imports");
   const fingerprint = createHash("sha256").update(JSON.stringify([fileName,rows,prior?.id]));
@@ -506,7 +507,7 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
     }
   }
 
-  for (const row of rows) {
+  for (const [index,row] of rows.entries()) {
     const rawReg = String(row.vehicle_reg || "").trim();
     const rawPhone = String(row.client_phone || "").trim();
     const clientName = row.client_name ? String(row.client_name).trim() : null;
@@ -522,6 +523,7 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
 
     // Skip row only when no valid number is found or reg is empty
     if (!normReg || extractedPhones.length === 0) {
+      rejected.push({index, problem: !normReg ? "Missing registration" : "Incomplete or missing phone number"});
       invalid++;
       continue;
     }
@@ -687,7 +689,7 @@ async function applyCallbackImport(db: DbAdapter, payload: CallbackImportPayload
 
   if (needsConfirmation) {
     return {
-      requiresConfirmation: true, previewKey, archived, restored, invalid, duplicates, wouldCloseCount, wouldClosePercentage, totalCurrentlyOpen, filenameWarning,
+      requiresConfirmation: true, rejected, previewKey, archived, restored, invalid, duplicates, wouldCloseCount, wouldClosePercentage, totalCurrentlyOpen, filenameWarning,
       row_count_total: rows.length, new_records_count: newRecordsCount,
       skipped_open_count: skippedOpenCount, skipped_closed_count: skippedClosedCount,
     };

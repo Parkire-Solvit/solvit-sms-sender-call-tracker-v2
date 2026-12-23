@@ -1,3 +1,4 @@
+import { registrationDetails, registrationList } from "../lib/schedulingRegistrations";
 import { CallbackHandover } from "./CallbackHandover";
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import AgentKpiPanel from './AgentKpiPanel';
@@ -451,7 +452,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
 
             if (entries.length === 0) {
               rows.push({
-                'Vehicle Registration': rec.vehicle_reg_raw,
+                'Vehicle Registration': registrationDetails(rec.vehicle_reg_raw),
                 'Client Name': rec.client_name || 'N/A',
                 'Client Phone': rec.client_phone_raw || '',
                 'Channel Partner': group.channel_partner,
@@ -467,7 +468,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
                 const statusOutcome = entry.kind === 'OUTCOME' ? (entry.outcome || '') : ((entry as any).status || '');
                 const notes = entry.kind === 'OUTCOME' ? (entry.comment || '') : (entry.kind === 'SMS' ? ((entry as any).note || '') : '');
                 rows.push({
-                  'Vehicle Registration': rec.vehicle_reg_raw,
+                  'Vehicle Registration': registrationDetails(rec.vehicle_reg_raw),
                   'Client Name': rec.client_name || 'N/A',
                   'Client Phone': rec.client_phone_raw || '',
                   'Channel Partner': group.channel_partner,
@@ -522,7 +523,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
               summaryByPhone.set(phone, entry);
             }
             entry.channelPartners.add(group.channel_partner);
-            entry.vehicles.add(record.vehicle_reg_raw);
+            for (const plate of registrationList(record.vehicle_reg_raw)) entry.vehicles.add(plate);
             for (const chrono of record.chronology || []) {
               const dedupeKey = `${chrono.timestamp}|${chrono.kind}|${'status' in chrono ? chrono.status : (chrono as any).outcome}`;
               if (chrono.kind === 'CALL') entry.callKeys.add(dedupeKey);
@@ -555,7 +556,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
 
     // existing summary export for the other four tiles, unchanged below this line
     const data = filteredDrilldownJobs.map((j) => ({
-      'Vehicle Registration': j.vehicle_reg_raw || j.vehicle_reg,
+      'Vehicle Registration': registrationDetails(j.vehicle_reg_raw || j.vehicle_reg),
       'Client Name': j.client_name || 'N/A',
       'Client Phone': j.client_phone_raw || j.client_phone,
       'Channel Partner': j.channel_partner || 'Unassigned',
@@ -1017,7 +1018,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
             summaryByPhone.set(phone, entry);
           }
           entry.channelPartners.add(group.channel_partner);
-          entry.vehicles.add(record.vehicle_reg_raw);
+          for (const plate of registrationList(record.vehicle_reg_raw)) entry.vehicles.add(plate);
           entry.allocatedAgents.add(allocName);
 
           const calls = Number(record.outgoing_calls_count || 0);
@@ -1070,7 +1071,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
 
           if (entries.length === 0) {
             rows.push({
-              'Vehicle Registration': rec.vehicle_reg_raw,
+              'Vehicle Registration': registrationDetails(rec.vehicle_reg_raw),
               'Client Name': rec.client_name || 'N/A',
               'Client Phone': rec.client_phone_raw || '',
               'Channel Partner': group.channel_partner,
@@ -1089,7 +1090,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
               const notes = item.kind === 'OUTCOME' ? item.comment : (item.kind === 'SMS' ? item.note : '');
               const isCounted = item.counted === true || (item.kind === 'SMS') || (item.kind === 'CALL' && String(item.status || '').toUpperCase() === 'OUTGOING');
               rows.push({
-                'Vehicle Registration': rec.vehicle_reg_raw,
+                'Vehicle Registration': registrationDetails(rec.vehicle_reg_raw),
                 'Client Name': rec.client_name || 'N/A',
                 'Client Phone': rec.client_phone_raw || '',
                 'Channel Partner': group.channel_partner,
@@ -1372,8 +1373,9 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
           const initiatedDate = formatVal(dateIdx);
           const reason = formatVal(reasonIdx);
 
-          if (vehicleReg || clientPhone) {
+          if (vehicleReg || clientPhone || clientName || initiatedDate) {
             mappedRows.push({
+              sheetRow: r + 1,
               vehicle_reg: vehicleReg,
               client_name: clientName || undefined,
               client_phone: clientPhone,
@@ -1452,7 +1454,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
           imported_by: importedBy.trim() || 'Caroline',
           rows: pendingConfirmation.mappedRows,
           previewKey: pendingConfirmation.summary.previewKey,
-          confirmed: true,
+          confirmed: !!pendingConfirmation.summary.previewKey,
         }),
       });
 
@@ -1471,7 +1473,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
       const summary: CallbackImportSummary = await res.json();
       if (summary.requiresConfirmation) {
         setPendingConfirmation({...pendingConfirmation,summary});
-        setUploadError("The queue has changed. Review the updated preview.");
+        setUploadError(pendingConfirmation.summary.previewKey ? "The queue has changed. Review the updated preview." : null);
         return;
       }
       setPendingConfirmation(null);
@@ -2083,7 +2085,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
             >
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-                  {selectedAgent !== 'ALL' ? `${selectedAgent}'s Vehicles` : 'Total Vehicles'}
+                  {selectedAgent !== 'ALL' ? `${selectedAgent}'s Jobs` : 'Total Jobs'}
                 </span>
                 <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:translate-x-0.5 transition-transform" />
               </div>
@@ -2668,8 +2670,8 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
                                       )}
 
                                       {/* Number Plate badge */}
-                                      <div className="px-3.5 py-1.5 rounded-xl bg-slate-900 text-white font-mono font-black text-xs tracking-wider shadow-xs border border-slate-700 flex-shrink-0">
-                                      {vehicle.vehicle_reg_raw}
+                                      <div className="px-3.5 py-1.5 rounded-xl bg-slate-900 text-white font-mono font-black text-xs tracking-wider shadow-xs border border-slate-700 max-w-full break-words">
+                                      {registrationDetails(vehicle.vehicle_reg_raw)}
                                     </div>
 
                                     {/* Status Pill */}
@@ -3525,6 +3527,26 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
 
                     <div className="bg-white/80 p-3 rounded-xl border border-rose-200/70 text-xs text-slate-700 space-y-1">
                       <div className="font-bold text-slate-900">{pendingConfirmation.summary.row_count_total} rows reviewed. No changes saved.</div>
+                      <div>{pendingConfirmation.mappedRows.filter(r=>registrationList(r.vehicle_reg).length>1).length} grouped rows. Each group keeps one callback history.</div>
+                      {pendingConfirmation.summary.rejected?.map(({index,problem})=>{
+                        const row = pendingConfirmation.mappedRows[index];
+                        return <label key={index} className="block rounded-lg border border-amber-300 bg-amber-50 p-2">
+                          <strong>Excel row {row.sheetRow} - {problem}</strong>
+                          <div className="break-words">{row.vehicle_reg || row.client_name}</div>
+                          <input type="text" className="mt-1 w-full border rounded bg-white p-2" aria-label={problem}
+                            placeholder={row.vehicle_reg ? "Verified phone number" : "Registration"}
+                            value={problem==="Missing registration" ? row.vehicle_reg : row.client_phone}
+                            onChange={e=>{
+                              const value=e.target.value;
+                              setPendingConfirmation({...pendingConfirmation,
+                                summary:{...pendingConfirmation.summary,previewKey:undefined},
+                                mappedRows:pendingConfirmation.mappedRows.map((item,i)=>i!==index?item:{
+                                  ...item,[problem==="Missing registration"?"vehicle_reg":"client_phone"]:value
+                                })});
+                            }}/>
+                          <div>Only enter verified details. Unresolved rows will be skipped.</div>
+                        </label>
+                      })}
                       <div>{pendingConfirmation.summary.restored} held vehicles will return to the queue</div>
                       <div>{pendingConfirmation.summary.skipped_closed_count} closed and {pendingConfirmation.summary.archived} archived vehicles will stay unchanged</div>
                       <div>{pendingConfirmation.summary.duplicates} duplicate and {pendingConfirmation.summary.invalid} invalid rows skipped</div>
@@ -3628,7 +3650,7 @@ export const InsuranceCallbackSection: React.FC<InsuranceCallbackSectionProps> =
                     ) : (
                       <>
                         <Check className="w-3.5 h-3.5" />
-                        <span>Confirm import</span>
+                        <span>{pendingConfirmation.summary.previewKey ? "Confirm import" : "Refresh preview"}</span>
                       </>
                     )}
                   </button>

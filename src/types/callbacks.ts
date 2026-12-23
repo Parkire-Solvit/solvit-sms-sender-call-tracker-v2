@@ -138,6 +138,7 @@ export interface CallbackSettings {
 }
 
 export interface CallbackImportSummary {
+  rejected?: { index:number; problem:string }[];
   previewKey?: string; archived?: number; restored?: number; invalid?: number; duplicates?: number;
   requiresConfirmation?: boolean;
   wouldCloseCount?: number;
@@ -152,6 +153,7 @@ export interface CallbackImportSummary {
 }
 
 export interface CallbackImportRow {
+  sheetRow?: number;
   vehicle_reg: string;
   client_name?: string;
   client_phone: string;

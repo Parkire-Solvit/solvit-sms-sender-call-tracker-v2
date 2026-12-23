@@ -1,3 +1,4 @@
+import { registrationDetails, vehicleReportRows } from "../lib/schedulingRegistrations";
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as XLSX from 'xlsx';
@@ -51,25 +52,25 @@ export function CallbackHandover({refresh}:{refresh:()=>void}) {
       if(!res.ok) throw Error('Could not load the handover report. Check administrator access.');
       const data:Report=await res.json();
       setReport(data);
-      setMonth(old=>data.rows.some(r=>monthOf(r)===old)?old:data.rows.map(monthOf).filter(m=>m!=='Unknown').sort().reverse()[0]||'Unknown'||'');
+      setMonth(old=>data.rows.some(r=>monthOf(r)===old)?old:data.rows.map(monthOf).filter(m=>m!=='Unknown').sort().reverse()[0]||'Unknown');
     }catch(e){setMessage((e as Error).message)}finally{setBusy(false)}
   }
   function download(){
     if(!canExport)return;
     const workbook=XLSX.utils.book_new();
-    const sheet=XLSX.utils.json_to_sheet(list.map(r=>({
-      Partner:partner, Registration:r.vehicle_reg_raw, Customer:r.client_name, Contact:r.client_phone_raw,
-      Initiated:r.started,'Days since initiation':r.age,Reason:reason(r),Calls:r.attempt_count,SMS:r.sms_count,
-      'Last attempt (EAT)':date([r.last_attempt_at,r.last_sms_at].filter(Boolean).sort().pop()||''),Outcome:r.latest_outcome,Remarks:r.remarks||r.brian_reason
+    const sheet=XLSX.utils.json_to_sheet(vehicleReportRows(list).map(({job:r,registration,first,groupSize})=>({
+      Partner:partner, Registration:registration, 'Callback ID':String(r.id), 'Vehicles on callback':groupSize, Customer:r.client_name, Contact:r.client_phone_raw,
+      Initiated:r.started,'Days since initiation':r.age,Reason:reason(r),Calls:first?r.attempt_count:null,SMS:first?r.sms_count:null,
+      'Last attempt (EAT)':date([r.last_attempt_at,r.last_sms_at].filter(Boolean).sort().pop()||''),Outcome:r.latest_outcome,Remarks:r.remarks||r.brian_reason, 'Activity scope':groupSize>1?'Shared callback. Counts shown on first registration only.':'Single registration'
     })));
-    sheet['!cols']=[28,20,30,25,16,22,36,10,10,24,28,50].map(wch=>({wch}));
+    sheet['!cols']=[28,20,16,23,30,25,16,22,36,10,10,24,28,50,56].map(wch=>({wch}));
     XLSX.utils.book_append_sheet(workbook,sheet,'Client handover');
     XLSX.writeFile(workbook,'Handover-'+partner.replace(/[^a-z0-9]/gi,'-')+'-'+month+'.xlsx');
     setExported(key);setMessage('Report exported. Share it with the client before archiving.');
   }
   async function change(items:Job[],action:'archive'|'restore'){
     if(!window.confirm(action==='archive'
-      ? 'Confirm you have shared the '+month+' report with '+partner+'. Archive '+items.length+' vehicles?'
+      ? 'Confirm you have shared the '+month+' report with '+partner+'. Archive '+items.length+' callback jobs?'
       : 'Return '+items[0].vehicle_reg_raw+' to the list with its previous status?'))return;
     setBusy(true);
     try{
@@ -86,7 +87,7 @@ export function CallbackHandover({refresh}:{refresh:()=>void}) {
       <section role="dialog" aria-modal="true" aria-label="Client handover" className="max-h-[94vh] w-full max-w-6xl overflow-auto rounded-2xl bg-white p-5 text-sm text-slate-800 shadow-xl">
         <header className="flex items-center justify-between"><h2 className="text-xl font-bold">Client handover & archive</h2>
           <button className={button} disabled={busy} onClick={()=>setOpen(false)}>Close</button></header>
-        <p className="my-2 text-slate-600">Review by initiation month. Eligible vehicles have reached maximum attempts or remain open after {days} days. Each appears once.</p>
+        <p className="my-2 text-slate-600">Review by initiation month. Eligible vehicles have reached maximum attempts or remain open after {days} days. Counts are callback jobs. Exports list each registration with shared activity counted once per job.</p>
         {report?.recovery&&<p className="rounded-lg bg-amber-50 p-3">December recovery · {report.recovery.backed} backed up · {report.recovery.held} originally held · {rows.filter(r=>r.held_at).length} still held across all months</p>}
         <details className="my-3"><summary className="cursor-pointer font-semibold">Recent imports</summary>
           {report?.imports.map(i=><p key={i.imported_at}>{date(i.imported_at)} EAT · {i.file_name} · {i.imported_by} · {i.new_records_count} new {i.reverted_at?'(reverted)':''}</p>)}</details>
@@ -98,13 +99,13 @@ export function CallbackHandover({refresh}:{refresh:()=>void}) {
         <div className="my-4 flex flex-wrap gap-2">{Object.entries(views).map(([title,items])=>
           <button key={title} className={mode===title?'rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white':button} onClick={()=>setMode(title)}>{title} · {items.length}</button>)}</div>
         {mode==='Eligible'&&<div className="flex flex-wrap items-center gap-3">
-          <button disabled={!canExport||busy} className={button} onClick={download}>Export client Excel</button>
+          <button disabled={!canExport||busy} className={button} onClick={download}>Export client Excel ({vehicleReportRows(list).length} rows)</button>
           <button disabled={busy||!canExport||exported!==key} className="rounded-lg bg-rose-600 p-2 text-xs font-bold text-white disabled:opacity-40" onClick={()=>change(list,'archive')}>Mark as shared & archive</button>
           {!canExport&&<small>Select one named partner with eligible vehicles to export.</small>}
         </div>}
         <p role="status" className="my-3 font-semibold">{busy?'Loading…':message}</p>
         <div className="max-h-[43vh] overflow-auto"><table className="w-full text-left text-xs"><thead className="sticky top-0 bg-slate-100"><tr>{['Registration','Partner','Initiated','Age (days)','Outcome','Handover'].map(h=><th className="p-2" key={h}>{h}</th>)}</tr></thead>
-          <tbody>{list.map(r=><tr className="border-b border-slate-100" key={r.id}><td className="p-2">{r.vehicle_reg_raw}</td><td>{r.channel_partner}</td><td>{r.started||'Unknown'}</td><td>{r.age??'—'}</td><td>{r.latest_outcome||r.status}</td>
+          <tbody>{list.map(r=><tr className="border-b border-slate-100" key={r.id}><td className="p-2">{registrationDetails(r.vehicle_reg_raw)}</td><td>{r.channel_partner}</td><td>{r.started||'Unknown'}</td><td>{r.age??'—'}</td><td>{r.latest_outcome||r.status}</td>
           <td>{r.held_at||r.archived_at?<>{r.held_at?'Held':date(r.archived_at)} <button disabled={busy} className={button} onClick={()=>change([r],'restore')}>Restore</button></>:r.eligible?reason(r):'—'}</td></tr>)}</tbody></table>
           {!busy&&!list.length&&<p className="p-5 text-center">No matching vehicles</p>}</div>
       </section></div>,document.body)}

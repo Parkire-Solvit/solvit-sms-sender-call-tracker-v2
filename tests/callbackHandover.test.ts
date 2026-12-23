@@ -60,6 +60,10 @@ test("December incident recovery, reporting, preview, archive and restore",async
    await assert.rejects(changeHandover(db,{...body,partner:"Other"},"admin"));
    await changeHandover(db,body,"admin");
    const upload={file_name:"list.xlsx",imported_by:"Test",requirePreview:true,rows:["K1","K782","K2","K2","NEW"].map(vehicle_reg=>({vehicle_reg,client_phone:"0722000001"}))};
+   const badPhone={...upload, rows:[...upload.rows,{vehicle_reg:"CHECK",client_phone:"71234567",sheetRow:462}]};
+   const incomplete=await importCallbackJobs(db,badPhone);
+   assert.equal(incomplete.invalid,1);
+   assert.equal(badPhone.rows[incomplete.rejected![0].index].vehicle_reg,"CHECK");
    const preview=await importCallbackJobs(db,upload);
    assert.deepEqual([preview.archived,preview.restored,preview.duplicates,preview.new_records_count],[1,1,1,1]);
    assert.equal((await db.queryOne("select count(*)::int n from queued_callback_jobs"))?.n,780);
